@@ -20,6 +20,8 @@
 
 #include "SciQLopPlots/Items/SciQLopPlotItem.hpp"
 #include <QColor>
+#include <QPointF>
+#include <functional>
 #include <qcustomplot.h>
 
 namespace impl
@@ -32,6 +34,9 @@ class SpanBase : public SciQlopItemWithToolTip
     QCPAbstractSpanItem* _span;
 
 public:
+    //! A press and release on the span that did not drag it; \a pos in the canvas' coordinates.
+    std::function<void(const QPointF& pos, Qt::MouseButton button)> on_click;
+
     explicit SpanBase(QCPAbstractSpanItem* span);
 
     [[nodiscard]] QCPAbstractSpanItem* span() const noexcept { return _span; }

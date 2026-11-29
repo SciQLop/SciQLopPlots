@@ -85,6 +85,8 @@ class PlotSpanTarget final : public SpanTarget
     SpanBase* m_base; // m_item seen as a SpanBase: use it only while m_item is alive
     Coordinates m_coordinates;
 
+    void connect_clicks(SciQLopSpan* span, SciQLopPlot* plot);
+
 public:
     PlotSpanTarget(SciQLopSpan* span, SciQLopPlot* plot, SpanKind kind,
                    const SciQLopPlotRange& key_range, const SciQLopPlotRange& value_range,

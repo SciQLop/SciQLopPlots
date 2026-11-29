@@ -1389,6 +1389,13 @@ double SciQLopPlot::crosshair_key() const
     return m_impl->crosshair()->current_key();
 }
 
+double SciQLopPlot::key_at_pixel(double x) const
+{
+    if (!m_impl->xAxis)
+        return std::numeric_limits<double>::quiet_NaN();
+    return m_impl->xAxis->pixelToCoord(m_impl->mapFrom(this, QPointF(x, 0.)).x());
+}
+
 QString SciQLopPlot::crosshair_text() const
 {
     return m_impl->crosshair()->tooltip_text();

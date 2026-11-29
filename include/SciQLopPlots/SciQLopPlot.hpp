@@ -404,6 +404,12 @@ public:
     double crosshair_key() const;
 
     /*!
+     * \brief key_at_pixel The x axis key under \a x, in this widget's coordinates (those of its
+     * mouse and context menu events); works with the crosshair off, on linear and log axes.
+     */
+    [[nodiscard]] double key_at_pixel(double x) const;
+
+    /*!
      * \brief crosshair_text Plain text of the crosshair tooltip, empty when hidden.
      */
     QString crosshair_text() const;

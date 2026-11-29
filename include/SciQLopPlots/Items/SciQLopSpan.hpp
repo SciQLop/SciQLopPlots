@@ -23,6 +23,7 @@
 #include "SciQLopPlots/enums.hpp"
 
 #include <QColor>
+#include <QPointF>
 #include <QString>
 #include <memory>
 #include <optional>
@@ -118,6 +119,9 @@ public:
     [[nodiscard]] Coordinates coordinates() const;
     //! Data, or Pixels from the plot area's top-left, for every bounded axis; the span stays put.
     void set_coordinates(Coordinates coordinates);
+    //! Pixels from the plot area's left/top edge, not the widget's (the axis margins sit in
+    //! between), like Coordinates::Pixels; a panel span answers for its first plot. To hit-test a
+    //! click, compare SciQLopPlot::key_at_pixel(click x) with key_range() instead.
     [[nodiscard]] SciQLopPlotRange pixel_range() const;
     [[nodiscard]] SciQLopPlotRange pixel_key_range() const;
     [[nodiscard]] SciQLopPlotRange pixel_value_range() const;
@@ -146,4 +150,7 @@ signals:
     Q_SIGNAL void read_only_changed(bool read_only);
     Q_SIGNAL void tool_tip_changed(const QString& tooltip);
     Q_SIGNAL void delete_requested();
+    //! A press and release that did not drag the span, any button, read-only spans too; \a pos in
+    //! the clicked SciQLopPlot's widget coordinates (for a panel span, the plot under the mouse).
+    Q_SIGNAL void clicked(QPointF pos, Qt::MouseButton button);
 };

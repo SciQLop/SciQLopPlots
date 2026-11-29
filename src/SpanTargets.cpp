@@ -24,6 +24,9 @@
 #include "SciQLopPlots/constants.hpp"
 #include "SciQLopPlots/helpers.hpp"
 
+#include <QApplication>
+#include <QGuiApplication>
+#include <QMouseEvent>
 #include <QSignalBlocker>
 #include <utility>
 #include <vector>
@@ -32,15 +35,133 @@ namespace impl
 {
 namespace
 {
-//! A NeoQCP span that SciQLopPlot's tooltip lookup finds: SpanBase is a SciQlopItemWithToolTip.
+// QCustomPlot's own click tolerance: past it, its release handler no longer selects or signals.
+constexpr int qcp_click_tolerance = 3;
+
+bool is_additive(const QCustomPlot* plot, const QMouseEvent* event)
+{
+    return plot->interactions().testFlag(QCP::iMultiSelect)
+        && plot->multiSelectModifier() != Qt::NoModifier
+        && event->modifiers().testFlag(plot->multiSelectModifier());
+}
+
+bool ends_the_drag(const QEvent* event)
+{
+    switch (event->type())
+    {
+        case QEvent::WindowDeactivate:
+        case QEvent::FocusOut:
+        case QEvent::UngrabMouse:
+            return true;
+        case QEvent::Leave:
+            return !QGuiApplication::mouseButtons().testFlag(Qt::LeftButton);
+        default:
+            return false;
+    }
+}
+
+/*!
+ * A NeoQCP span that SciQLopPlot's tooltip lookup finds: SpanBase is a SciQlopItemWithToolTip.
+ *
+ * It moves only while the left button is held, past the platform's drag distance. NeoQCP drags
+ * from press to release; a release eaten by a popup or another window left the span dragging on
+ * hover. So every move checks the button, and losing the mouse ends the drag.
+ */
 template <typename QCPSpan>
 class SpanItem final : public QCPSpan, public SpanBase
 {
+    bool m_pressed = false;
+    bool m_dragging = false;
+    bool m_past_click_tolerance = false;
+
+    void end_drag()
+    {
+        if (!m_pressed)
+            return;
+        m_pressed = m_dragging = m_past_click_tolerance = false;
+        if (auto* plot = this->parentPlot())
+            plot->removeEventFilter(this);
+    }
+
+    // QCustomPlot no longer counts this release as a click; do what its click would have.
+    void click_past_tolerance(QMouseEvent* event)
+    {
+        const QPointer<QCPAbstractItem> alive(this);
+        auto* plot = this->parentPlot();
+        if (plot && event->button() == Qt::LeftButton
+            && plot->interactions().testFlag(QCP::iSelectItems))
+        {
+            const bool additive = is_additive(plot, event);
+            if (!additive)
+                plot->deselectAll();
+            if (!alive)
+                return;
+            this->setSelected(additive ? !this->selected() : true);
+            if (!alive)
+                return;
+            Q_EMIT plot->selectionChangedByUser();
+            if (!alive)
+                return;
+            plot->replot(QCustomPlot::rpQueuedReplot);
+        }
+        if (alive && on_click)
+            on_click(event->position(), event->button());
+    }
+
 public:
     explicit SpanItem(QCustomPlot* plot) : QCPSpan(plot), SpanBase(this)
     {
         this->setLayer(Constants::LayersNames::Spans);
         this->setSelectable(true);
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent* event, const QVariant& details) override
+    {
+        end_drag();
+        if (event->button() != Qt::LeftButton)
+        {
+            event->ignore();
+            return;
+        }
+        QCPSpan::mousePressEvent(event, details);
+        if (!event->isAccepted())
+            return;
+        m_pressed = true;
+        if (auto* plot = this->parentPlot())
+            plot->installEventFilter(this);
+    }
+
+    void mouseMoveEvent(QMouseEvent* event, const QPointF& startPos) override
+    {
+        if (!m_pressed)
+            return;
+        if (!event->buttons().testFlag(Qt::LeftButton))
+        {
+            end_drag();
+            return;
+        }
+        const double distance = (event->position() - startPos).manhattanLength();
+        m_past_click_tolerance = m_past_click_tolerance || distance > qcp_click_tolerance;
+        m_dragging = m_dragging || distance >= QApplication::startDragDistance();
+        if (m_dragging)
+            QCPSpan::mouseMoveEvent(event, startPos);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event, const QPointF& startPos) override
+    {
+        const bool click = m_pressed && !m_dragging && m_past_click_tolerance;
+        end_drag();
+        QCPSpan::mouseReleaseEvent(event, startPos);
+        if (click)
+            click_past_tolerance(event);
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (ends_the_drag(event))
+            end_drag();
+        return QCPSpan::eventFilter(watched, event);
     }
 };
 
@@ -181,6 +302,7 @@ PlotSpanTarget::PlotSpanTarget(SciQLopSpan* span, SciQLopPlot* plot, SpanKind ki
                      [span](bool selected) { span->_notify_selected(selected); });
     QObject::connect(m_item.data(), &QCPAbstractItem::deleteRequested, span,
                      &SciQLopSpan::delete_requested);
+    connect_clicks(span, plot);
     if (auto* v = qobject_cast<QCPItemVSpan*>(m_item.data()))
         QObject::connect(v, &QCPItemVSpan::rangeChanged, span, notify(SpanAxis::Key));
     else if (auto* h = qobject_cast<QCPItemHSpan*>(m_item.data()))
@@ -190,6 +312,26 @@ PlotSpanTarget::PlotSpanTarget(SciQLopSpan* span, SciQLopPlot* plot, SpanKind ki
         QObject::connect(r, &QCPItemRSpan::keyRangeChanged, span, notify(SpanAxis::Key));
         QObject::connect(r, &QCPItemRSpan::valueRangeChanged, span, notify(SpanAxis::Value));
     }
+}
+
+// Two sources, never both for one release: QCustomPlot's click (within its 3 px tolerance, any
+// button, read-only spans too) and the span's own, for a left press that wandered past the
+// tolerance but not the drag distance.
+void PlotSpanTarget::connect_clicks(SciQLopSpan* span, SciQLopPlot* plot)
+{
+    const QPointer<SciQLopPlot> widget(plot);
+    QCustomPlot* canvas = plot->qcp_plot();
+    m_base->on_click = [span, widget, canvas](const QPointF& pos, Qt::MouseButton button)
+    {
+        if (widget)
+            Q_EMIT span->clicked(canvas->mapTo(widget.data(), pos), button);
+    };
+    QObject::connect(canvas, &QCustomPlot::itemClick, span,
+                     [item = m_item, base = m_base](QCPAbstractItem* clicked, QMouseEvent* event)
+                     {
+                         if (item && clicked == item.data() && base->on_click)
+                             base->on_click(event->position(), event->button());
+                     });
 }
 
 PlotSpanTarget::~PlotSpanTarget()
@@ -389,6 +531,7 @@ void PanelSpanTarget::follow(SciQLopSpan* part)
                              m_span->set_selected(selected);
                      });
     QObject::connect(part, &SciQLopSpan::delete_requested, m_span, &SciQLopSpan::delete_requested);
+    QObject::connect(part, &SciQLopSpan::clicked, m_span, &SciQLopSpan::clicked);
 }
 
 bool PanelSpanTarget::store_range(SpanAxis axis, const SciQLopPlotRange& range)
