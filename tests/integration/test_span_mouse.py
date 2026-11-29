@@ -23,9 +23,16 @@ def host(request, qtbot):
     host.resize(800, 600)
     host.show()
     qtbot.waitExposed(host)
+    wait_for_margin_alignment(qtbot)
     release_leaked_buttons(host)
     process_events()
     return host
+
+
+def wait_for_margin_alignment(qtbot):
+    """A panel aligns its plots' margins on a 16 ms debounce after showing (VPlotsAlign).
+    Mouse events sent before then see one pixel scale, the assertions after it another."""
+    qtbot.wait(100)
 
 
 def release_leaked_buttons(widget):
