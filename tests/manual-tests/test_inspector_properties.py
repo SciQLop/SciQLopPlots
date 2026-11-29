@@ -1204,8 +1204,8 @@ class TestTextItemFontControls(unittest.TestCase):
             graph_type=GraphType.Line, labels=["s"],
         )
         from SciQLopPlots import Coordinates
-        self.item = self.plot.text("hello", QPointF(0.5, 0.5), False,
-                                   Coordinates.Data)
+        self.item = self.plot.text("hello", QPointF(0.5, 0.5), read_only=True,
+                                   coordinates=Coordinates.Data)
 
     def tearDown(self):
         self.panel.deleteLater()
@@ -1356,8 +1356,8 @@ class TestTextItemDelegate(unittest.TestCase):
             x, y, plot_type=PlotType.BasicXY,
             graph_type=GraphType.Line, labels=["s"],
         )
-        self.item = self.plot.text("label", QPointF(0.5, 0.5), False,
-                                   Coordinates.Data)
+        self.item = self.plot.text("label", QPointF(0.5, 0.5), read_only=True,
+                                   coordinates=Coordinates.Data)
         self.delegate = make_delegate_for(self.item)
         self.assertIsNotNone(self.delegate, "TextItem delegate should resolve")
 
