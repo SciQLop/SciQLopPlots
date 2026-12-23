@@ -21,6 +21,7 @@
 ----------------------------------------------------------------------------*/
 #include "SciQLopPlots/Debug.hpp"
 #include "SciQLopPlots/Products/ProductsModel.hpp"
+#include "SciQLopPlots/Products/InventoryMount.hpp"
 #include "SciQLopPlots/Products/ProductsNode.hpp"
 #include <QIODevice>
 #include <QPointer>
@@ -253,6 +254,12 @@ bool ProductsModel::add_node(QStringList path, ProductsModelNode* obj)
                    << "- it lives in another thread and can only be moved by that thread";
         return false;
     }
+    _insert_node(obj, _make_path(path));
+    return true;
+}
+
+ProductsModelNode* ProductsModel::_make_path(const QStringList& path)
+{
     auto parent = m_rootNode;
     for (const auto& name : path)
     {
@@ -267,8 +274,41 @@ bool ProductsModel::add_node(QStringList path, ProductsModelNode* obj)
             parent = node;
         }
     }
-    _insert_node(obj, parent);
-    return true;
+    return parent;
+}
+
+void ProductsModel::mount_inventory(const QStringList& path, const InventoryDbApi* inventory,
+                                    const QString& provider, const QMap<QString, QVariant>& archives)
+{
+    sqp::require_object(inventory, "mount_inventory: inventory");
+    if (QThread::currentThread() != thread())
+        throw std::runtime_error("mount_inventory must be called from the GUI thread");
+    auto* host = _make_path(path);
+    if (host->m_mount != nullptr)
+        throw std::invalid_argument("mount_inventory: an inventory already shows at this path");
+    new InventoryMount(this, host, inventory, provider, archives);
+}
+
+qsizetype ProductsModel::loaded_node_count(const QStringList& path) const
+{
+    const auto* node = _resolve(path);
+    return node != nullptr && node->m_mount != nullptr ? node->m_mount->node_count() : 0;
+}
+
+void ProductsModel::_insert_children(ProductsModelNode* parent, int row, const QList<ProductsModelNode*>& children)
+{
+    if (children.isEmpty())
+        return;
+    beginInsertRows(make_index(parent), row, row + static_cast<int>(children.size()) - 1);
+    parent->_insert_children(row, children);
+    endInsertRows();
+}
+
+bool ProductsModel::hasChildren(const QModelIndex& parent) const
+{
+    if (!parent.isValid())
+        return m_rootNode->has_children();
+    return parent.column() == 0 && static_cast<ProductsModelNode*>(parent.internalPointer())->has_children();
 }
 
 ProductsModelNode* ProductsModel::_resolve(const QStringList& path) const

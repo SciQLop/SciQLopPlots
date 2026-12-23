@@ -21,10 +21,13 @@
 ----------------------------------------------------------------------------*/
 #include "SciQLopPlots/Debug.hpp"
 #include "SciQLopPlots/Products/ProductsNode.hpp"
+#include "SciQLopPlots/Products/InventoryMount.hpp"
 #include "SciQLopPlots/Products/ProductsModel.hpp"
 #include "SciQLopPlots/Icons/icons.hpp"
 #include "fmt/format.h"
 #include <QDebug>
+#include <QMutexLocker>
+#include <QThread>
 
 ProductsModelNode* ProductsModelNode::_root_node()
 {
@@ -47,14 +50,71 @@ ProductsModelNode::ProductsModelNode(const QString& name, const QString& provide
                                      const QString& icon, QObject* parent)
         : QObject(parent)
         , m_node_type(node_type)
-        , m_metadata(metadata)
         , m_icon(icon)
-        , m_parameter_type(parameter_type)
         , m_provider(provider)
 {
     this->setObjectName(name);
-    m_tooltip.append(fmt::format("<h3>{}</h3>", name.toStdString()).c_str());
-    m_raw_text.append(name);
+    _set_content(metadata, parameter_type);
+}
+
+ProductsModelNode::ProductsModelNode(InventoryMount* mount, quint64 inventory_id, const QString& name,
+                                     const QString& provider, ProductsModelNodeType node_type, const QString& icon)
+        : QObject(nullptr)
+        , m_mount(mount)
+        , m_inventory_id(inventory_id)
+        , m_children_loaded(node_type == ProductsModelNodeType::PARAMETER)
+        , m_content_loaded(false)
+        , m_node_type(node_type)
+        , m_icon(icon)
+        , m_parameter_type(ParameterType::NotAParameter)
+        , m_provider(provider)
+{
+    this->setObjectName(name);
+}
+
+ProductsModelNode::~ProductsModelNode()
+{
+    if (m_mount)
+        m_mount->node_destroyed(m_inventory_id);
+}
+
+void ProductsModelNode::_load_children()
+{
+    if (m_children_loaded || m_mount == nullptr || QThread::currentThread() != thread())
+        return;
+    m_children_loaded = true;
+    _insert_children(0, m_mount->make_children(m_inventory_id));
+}
+
+void ProductsModelNode::_load_content() const
+{
+    if (m_content_loaded || m_mount == nullptr)
+        return;
+    const QMutexLocker lock(&m_mount->content_mutex);
+    if (m_content_loaded)
+        return;
+    const auto content = m_mount->content(m_inventory_id, m_node_type == ProductsModelNodeType::PARAMETER);
+    _set_content(content.metadata, content.type);
+    m_content_loaded = true;
+}
+
+void ProductsModelNode::_insert_children(int row, const QList<ProductsModelNode*>& children)
+{
+    for (int i = 0; i < children.size(); ++i)
+    {
+        m_children.insert(row + i, children[i]);
+        children[i]->setParent(this);
+    }
+    for (int i = row; i < m_children.size(); ++i)
+        m_children[i]->m_row = i;
+}
+
+void ProductsModelNode::_set_content(const QMap<QString, QVariant>& metadata, ParameterType parameter_type) const
+{
+    m_metadata = metadata;
+    m_parameter_type = parameter_type;
+    m_tooltip = fmt::format("<h3>{}</h3>", name().toStdString()).c_str();
+    m_raw_text = name();
     for (auto [key, value] : metadata.asKeyValueRange())
     {
         m_tooltip.append(
@@ -112,6 +172,7 @@ const QIcon& ProductsModelNode::icon()
 
 void ProductsModelNode::set_tooltip(const QString& tooltip)
 {
+    _load_content();
     m_tooltip = tooltip;
 }
 

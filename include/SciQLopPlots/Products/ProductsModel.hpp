@@ -25,20 +25,28 @@
 #include <QMimeData>
 #include <QObject>
 
+struct InventoryDbApi;
+
 inline constexpr auto PRODUCT_FILTER_ROLE = Qt::UserRole + 1;
 
 class ProductsModel : public QAbstractItemModel
 {
     Q_OBJECT
+    friend class InventoryMount;
     ProductsModelNode* m_rootNode;
 
     QModelIndex make_index(ProductsModelNode* node);
 
     void _insert_node(ProductsModelNode* node, ProductsModelNode* parent);
 
+    void _insert_children(ProductsModelNode* parent, int row, const QList<ProductsModelNode*>& children);
+
     //! Announces the removal before the node is freed: the filter models purge their
     //! per-node state from rowsAboutToBeRemoved, so `delete` must come last.
     void _remove_child(ProductsModelNode* parent, int row);
+
+    //! The node at \a path, created with the folders above it when missing.
+    ProductsModelNode* _make_path(const QStringList& path);
 
     //! Walks \a path like node() does: empty segments and one leading root name are skipped.
     ProductsModelNode* _resolve(const QStringList& path) const;
@@ -54,6 +62,7 @@ public:
     QModelIndex parent(const QModelIndex& index) const override;
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     int columnCount(const QModelIndex& parent = QModelIndex()) const override;
+    bool hasChildren(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     Qt::ItemFlags flags(const QModelIndex& index) const override;
 
@@ -85,6 +94,23 @@ public:
      * events. Python wrappers of the removed nodes become invalid.
      */
     Q_SLOT void remove_node(QStringList path);
+
+    /*!
+     * \brief mount_inventory Show an inventory store (speasy-inventory-store) below \a path.
+     *
+     * The store is read in place: a node is created when a view or node() asks for it. Later changes of the
+     * inventory are applied on the model's thread. From Python, \a inventory is the store's `Inventory`.
+     *
+     * \param provider the provider() of its products.
+     * \param archives what to show for each first-level key: {key: {"description": ..., "icon": ...}}.
+     *
+     * Call it from the model's thread. remove_node(path) unmounts it.
+     */
+    void mount_inventory(const QStringList& path, const InventoryDbApi* inventory, const QString& provider,
+                         const QMap<QString, QVariant>& archives);
+
+    //! Nodes created so far for the inventory mounted at \a path.
+    qsizetype loaded_node_count(const QStringList& path) const;
 
     //! Tells the views that \a node's \a roles changed. Safe from any thread: the signal
     //! is emitted on the model's thread, and dropped if the node is gone by then.

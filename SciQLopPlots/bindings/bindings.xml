@@ -2408,6 +2408,33 @@ static void unlink_wrapper_when_destroyed(QObject* plot)
                 <parent index="1" action="add"/>
             </modify-argument>
         </modify-function>
+        <add-function signature="mount_inventory(QStringList@path@, PyObject@inventory@, QString@provider@, QMap&lt;QString,QVariant&gt;@archives@)" return-type="void">
+          <extra-includes>
+              <include file-name="SciQLopPlots/Products/inventory_db.h" location="global"/>
+          </extra-includes>
+          <inject-code class="target" position="beginning">
+              PyObject* capsule = PyObject_CallMethod(%PYARG_2, "__inventory_db_c_api__", nullptr);
+              if (capsule == nullptr) {
+                  PyErr_Clear();
+                  PyErr_SetString(PyExc_TypeError, "mount_inventory: inventory must be a speasy_inventory_store.Inventory");
+                  return nullptr;
+              }
+              const auto* api = static_cast&lt;const InventoryDbApi*&gt;(
+                  PyCapsule_GetPointer(capsule, INVENTORY_DB_CAPSULE_NAME));
+              if (api == nullptr) {
+                  Py_DECREF(capsule);
+                  return nullptr;
+              }
+              try {
+                  %CPPSELF.mount_inventory(%1, api, %3, %4);
+                  Py_DECREF(capsule);
+              } catch (const std::exception&amp; e) {
+                  Py_DECREF(capsule);
+                  PyErr_SetString(sqp::python_error_type(e), e.what());
+                  return nullptr;
+              }
+          </inject-code>
+        </add-function>
         <modify-function signature="add_node(QStringList, ProductsModelNode*)">
           <inject-code class="target" position="end">
               // %0 (cppResult) is scoped to the try-block exception-handling wraps calls
