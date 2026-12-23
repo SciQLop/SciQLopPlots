@@ -146,9 +146,9 @@ void QueryLineEdit::update_completions()
         QString field_name = full_text.mid(space_pos + 1, colon_pos - space_pos - 1);
         QString partial_value = full_text.mid(colon_pos + 1, cursor_pos - colon_pos - 1);
 
-        if (m_field_values.contains(field_name) && partial_value.length() >= 1)
+        if (partial_value.length() >= 1)
         {
-            for (const auto& val : m_field_values[field_name])
+            for (const auto& val : values_of(field_name))
             {
                 if (subsequence_score(partial_value, val) > 0)
                     candidates.append(val);
@@ -171,6 +171,19 @@ void QueryLineEdit::update_completions()
         hide_popup();
     else
         show_popup(candidates);
+}
+
+void QueryLineEdit::set_value_source(std::function<QStringList(const QString&)> source)
+{
+    m_value_source = std::move(source);
+    m_sourced_values.clear();
+}
+
+QStringList QueryLineEdit::values_of(const QString& field)
+{
+    if (m_value_source && !m_sourced_values.contains(field))
+        m_sourced_values.insert(field, m_field_names.contains(field) ? m_value_source(field) : QStringList {});
+    return m_field_values.value(field) + m_sourced_values.value(field);
 }
 
 void QueryLineEdit::accept_completion()
@@ -228,12 +241,7 @@ void QueryLineEdit::show_all_keywords()
     if (colon_pos > space_pos && colon_pos >= 0)
     {
         QString field_name = full_text.mid(space_pos + 1, colon_pos - space_pos - 1);
-        if (m_field_values.contains(field_name))
-        {
-            candidates = m_field_values[field_name];
-            if (candidates.size() > 20)
-                candidates = candidates.mid(0, 20);
-        }
+        candidates = values_of(field_name).mid(0, 20);
     }
     else
     {

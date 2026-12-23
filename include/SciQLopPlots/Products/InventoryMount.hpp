@@ -22,6 +22,7 @@
 #pragma once
 #include "SciQLopPlots/Products/InventoryConnection.hpp"
 #include "SciQLopPlots/Products/InventoryRules.hpp"
+#include "SciQLopPlots/Products/InventorySearch.hpp"
 #include <QHash>
 #include <QMutex>
 #include <QObject>
@@ -44,7 +45,8 @@ class InventoryMount : public QObject
     QMap<QString, QVariant> m_archives; //!< per archive key: "description", "icon"
     QHash<NodeId, ProductsModelNode*> m_nodes;
     std::atomic<bool> m_sync_queued { false };
-    std::unique_ptr<InventoryConnection> m_inventory;
+    std::shared_ptr<InventoryConnection> m_inventory; //!< shared with searches in progress
+    InventorySearch* m_search;
 
     void _queue_sync();
     void _sync();
@@ -69,5 +71,19 @@ public:
 
     qsizetype node_count() const { return m_nodes.size(); }
 
-    QMutex content_mutex; //!< nodes read their content on first use, from any thread
+    //! For the GUI thread. Not once the host is gone.
+    const InventoryReader& inventory() const { return *m_inventory; }
+    ProductsModelNode* host() const;
+    const QString& provider() const { return m_provider; }
+
+    //! \a done runs later on the GUI thread, or never: when \a receiver died, or asked for something else first.
+    void search(const Query& query, bool every_candidate, QObject* receiver,
+                std::function<void(const InventorySearchResult&)> done);
+    //! The metadata keys of its products, and the products themselves. Same rules as search().
+    void list_fields(QObject* receiver,
+                     std::function<void(const QSet<QString>&, std::shared_ptr<const InventoryProducts>)> done);
+
+    //! Nodes read their content on first use, from any thread: held then, and while the inventory moves to a new
+    //! version. Never while emitting: a slot may read a node's content.
+    QMutex content_mutex;
 };

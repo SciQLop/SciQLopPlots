@@ -21,6 +21,8 @@
 ----------------------------------------------------------------------------*/
 #include "SciQLopPlots/Products/InventoryRules.hpp"
 #include <algorithm>
+#include <functional>
+#include <magic_enum/magic_enum.hpp>
 #include <optional>
 
 namespace
@@ -35,26 +37,26 @@ const QStringList TRAJECTORY_PROVIDERS { "ssc", "UiowaEphTool", "cdpp3dview" };
 //! 3x3 matrices, read for frame rotations: nothing to plot.
 const QString TRANSFORMS = "cdpp3dview/Transforms/";
 
-QString speasy_id(const InventoryConnection& inventory, NodeId node)
+QString speasy_id(const InventoryReader& inventory, NodeId node)
 {
     return inventory.text(node, INV_TEXT_PROVIDER) + '/' + inventory.text(node, INV_TEXT_UID);
 }
 
-QString description(const QMap<QString, QVariant>& metadata)
+QString description(const InventoryReader& inventory, NodeId node)
 {
-    const auto text = metadata.value("desc").toString();
-    return text.isEmpty() ? metadata.value("description").toString() : text;
+    const auto text = inventory.metadata(node, "desc").toString();
+    return text.isEmpty() ? inventory.metadata(node, "description").toString() : text;
 }
 
 //! Descriptions of the folders above \a node, top first. The archive itself is left out.
-QString instrument_description(const InventoryConnection& inventory, NodeId node)
+QString instrument_description(const InventoryReader& inventory, NodeId node)
 {
     QStringList descriptions;
-    for (auto folder = inventory.parent(node); folder != InventoryConnection::root;)
+    for (auto folder = inventory.parent(node); folder != InventoryReader::root;)
     {
         const auto above = inventory.parent(folder);
-        if (above != InventoryConnection::root)
-            if (const auto text = description(inventory.metadata(folder)); !text.isEmpty())
+        if (above != InventoryReader::root)
+            if (const auto text = description(inventory, folder); !text.isEmpty())
                 descriptions.prepend(text);
         folder = above;
     }
@@ -97,7 +99,7 @@ std::optional<QStringList> python_string_list(const QString& text)
     return items;
 }
 
-QStringList amda_components(const InventoryConnection& inventory, NodeId node)
+QStringList amda_components(const InventoryReader& inventory, NodeId node)
 {
     QStringList names;
     for (const auto child : inventory.children(node))
@@ -106,32 +108,36 @@ QStringList amda_components(const InventoryConnection& inventory, NodeId node)
     return names;
 }
 
-QStringList components(const InventoryConnection& inventory, NodeId node, const QString& provider,
-                       const QMap<QString, QVariant>& metadata)
+//! One metadata value of a product: from its metadata when already read, else from the inventory.
+using Lookup = std::function<QVariant(const char* key)>;
+
+QStringList components(const InventoryReader& inventory, NodeId node, const QString& provider, const Lookup& metadata)
 {
     const QStringList itself { inventory.text(node, INV_TEXT_NAME) };
     if (provider == QLatin1String("amda"))
     {
         if (const auto names = amda_components(inventory, node); !names.isEmpty())
             return names;
-        if (metadata.value("display_type").toString().toLower() == QLatin1String("timeseries"))
+        if (metadata("display_type").toString().toLower() == QLatin1String("timeseries"))
             return itself;
     }
-    const auto labels = metadata.value("LABL_PTR_1");
+    const auto labels = metadata("LABL_PTR_1");
     if (labels.typeId() == QMetaType::QString)
         return python_string_list(labels.toString()).value_or(labels.toString().split(','));
     if (labels.isValid() && labels.canConvert<QStringList>())
         return labels.toStringList();
-    if (const auto axis = metadata.value("LABLAXIS"); axis.typeId() == QMetaType::QString)
+    if (const auto axis = metadata("LABLAXIS"); axis.typeId() == QMetaType::QString)
         return axis.toString().startsWith('[') ? axis.toString().split(',') : QStringList { axis.toString() };
     if (TRAJECTORY_PROVIDERS.contains(provider))
         return { "x", "y", "z" };
     return itself;
 }
 
-ParameterType parameter_type(const QMap<QString, QVariant>& metadata, qsizetype component_count)
+ParameterType parameter_type(const Lookup& metadata, qsizetype component_count)
 {
-    const auto display = metadata.contains("display_type") ? metadata["display_type"] : metadata.value("DISPLAY_TYPE");
+    auto display = metadata("display_type");
+    if (!display.isValid())
+        display = metadata("DISPLAY_TYPE");
     if (display.toString().trimmed().startsWith("spectrogram", Qt::CaseInsensitive))
         return ParameterType::Spectrogram;
     if (component_count <= 1)
@@ -142,12 +148,12 @@ ParameterType parameter_type(const QMap<QString, QVariant>& metadata, qsizetype 
 
 namespace inventory_rules
 {
-bool is_product(const InventoryConnection& inventory, NodeId node)
+bool is_product(const InventoryReader& inventory, NodeId node)
 {
     return PRODUCT_KINDS.contains(inventory.text(node, INV_TEXT_KIND));
 }
 
-bool is_visible(const InventoryConnection& inventory, NodeId node)
+bool is_visible(const InventoryReader& inventory, NodeId node)
 {
     const auto kind = inventory.text(node, INV_TEXT_KIND);
     if (PRODUCT_KINDS.contains(kind))
@@ -159,21 +165,44 @@ bool is_visible(const InventoryConnection& inventory, NodeId node)
                        [&](NodeId child) { return is_visible(inventory, child); });
 }
 
-QList<NodeId> visible_children(const InventoryConnection& inventory, NodeId node)
+QList<NodeId> visible_children(const InventoryReader& inventory, NodeId node)
 {
     auto children = inventory.children(node);
     children.removeIf([&](NodeId child) { return !is_visible(inventory, child); });
     return children;
 }
 
-Content product_content(const InventoryConnection& inventory, NodeId node)
+QString shown_name(const InventoryReader& inventory, NodeId node)
+{
+    return inventory.text(node,
+                          inventory.parent(node) == InventoryReader::root ? INV_TEXT_KEY : INV_TEXT_DISPLAY);
+}
+
+void for_each_product(const InventoryReader& inventory, NodeId folder,
+                      const std::function<void(NodeId, NodeId)>& visit)
+{
+    for (const auto child : inventory.children(folder))
+    {
+        const auto kind = inventory.text(child, INV_TEXT_KIND);
+        if (PRODUCT_KINDS.contains(kind))
+        {
+            if (is_visible(inventory, child))
+                visit(child, folder);
+        }
+        else if (!HIDDEN_KINDS.contains(kind))
+            for_each_product(inventory, child, visit);
+    }
+}
+
+Content product_content(const InventoryReader& inventory, NodeId node)
 {
     Content content { inventory.metadata(node) };
     auto& metadata = content.metadata;
     metadata.removeIf([](const auto& item) { return item.key().startsWith('_'); });
     const auto provider = inventory.text(node, INV_TEXT_PROVIDER);
-    const auto names = components(inventory, node, provider, metadata);
-    content.type = parameter_type(metadata, names.size());
+    const Lookup lookup = [&metadata](const char* key) { return metadata.value(QLatin1String(key)); };
+    const auto names = components(inventory, node, provider, lookup);
+    content.type = parameter_type(lookup, names.size());
     metadata["uid"] = inventory.text(node, INV_TEXT_UID);
     metadata["components"] = names;
     metadata["provider"] = provider;
@@ -183,9 +212,35 @@ Content product_content(const InventoryConnection& inventory, NodeId node)
     return content;
 }
 
-Content folder_content(const InventoryConnection& inventory, NodeId node)
+const QStringList& computed_fields()
 {
-    const auto text = description(inventory.metadata(node));
+    static const QStringList fields { "components", "uid", "speasy_id", "stable_id", "instrument_description" };
+    return fields;
+}
+
+QString field_value(const InventoryReader& inventory, NodeId node, const QString& field)
+{
+    const Lookup lookup = [&](const char* key) { return inventory.metadata(node, key); };
+    const auto names = [&] { return components(inventory, node, inventory.text(node, INV_TEXT_PROVIDER), lookup); };
+    if (field == QLatin1String("type"))
+    {
+        const auto name = magic_enum::enum_name(parameter_type(lookup, names().size()));
+        return QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size()));
+    }
+    if (field == QLatin1String("components"))
+        return QVariant(names()).toString();
+    if (field == QLatin1String("uid"))
+        return inventory.text(node, INV_TEXT_UID);
+    if (field == QLatin1String("speasy_id") || field == QLatin1String("stable_id"))
+        return speasy_id(inventory, node);
+    if (field == QLatin1String("instrument_description"))
+        return instrument_description(inventory, node);
+    return inventory.metadata(node, field.toUtf8()).toString();
+}
+
+Content folder_content(const InventoryReader& inventory, NodeId node)
+{
+    const auto text = description(inventory, node);
     return text.isEmpty() ? Content {} : Content { { { "description", text } } };
 }
 }

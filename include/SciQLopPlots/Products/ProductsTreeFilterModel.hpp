@@ -20,6 +20,7 @@
 -- Mail : alexis.jeandet@member.fsf.org
 ----------------------------------------------------------------------------*/
 #pragma once
+#include "SciQLopPlots/Products/ProductRef.hpp"
 #include "SciQLopPlots/Products/QueryParser.hpp"
 #include "SciQLopPlots/Products/ProductsScoreRoles.hpp"
 #include "SciQLopPlots/Products/ScoreSignalRegistry.hpp"
@@ -31,6 +32,7 @@
 #include <QVariant>
 
 class ProductsModelNode;
+struct InventorySearchResult;
 
 class ProductsTreeFilterModel : public QSortFilterProxyModel
 {
@@ -52,7 +54,7 @@ class ProductsTreeFilterModel : public QSortFilterProxyModel
     int m_max_score_tiers = 2;
     double m_score_cutoff = 0;
     double m_max_score = 0;
-    QHash<ProductsModelNode*, double> m_node_scores;
+    QHash<ProductRef, double> m_node_scores;
     QSet<double> m_distinct_scores;
 
     struct CoverageInfo
@@ -60,7 +62,8 @@ class ProductsTreeFilterModel : public QSortFilterProxyModel
         int matched = 0;
         int total = 0;
     };
-    QHash<ProductsModelNode*, CoverageInfo> m_coverage;
+    QHash<ProductRef, CoverageInfo> m_coverage; // totals of nodes only
+    QHash<ProductRef, int> m_inventory_totals;
 
     ScoreSignalRegistry m_score_signals;
     ScoreMergeStrategy m_merge_strategy = ScoreMergeStrategy::Max;
@@ -71,7 +74,7 @@ class ProductsTreeFilterModel : public QSortFilterProxyModel
     // after settling so set_score_merge_strategy()/set_signal_weight()/
     // set_override_signal() -- like set_max_score_tiers() already does --
     // can cheaply re-rank without re-running the DP scorer.
-    QHash<ProductsModelNode*, QHash<QString, double>> m_node_raw_signals;
+    QHash<ProductRef, ProductSignals> m_node_raw_signals;
     QHash<QString, double> m_signal_maxes;
 
     // Pending state: in-flight background scoring for a query that hasn't
@@ -80,10 +83,13 @@ class ProductsTreeFilterModel : public QSortFilterProxyModel
     // finish_scoring() swaps pending into committed in one shot.
     Query m_pending_query;
     QList<ProductsModelNode*> m_pending_leaves;
-    QHash<ProductsModelNode*, QHash<QString, double>> m_pending_raw_signals;
+    QHash<ProductRef, ProductSignals> m_pending_raw_signals;
     QHash<QString, double> m_pending_signal_maxes;
+    QHash<ProductRef, int> m_pending_inventory_totals;
+    int m_pending_inventories = 0; // mounted inventories still being searched, in the background
     int m_batch_cursor = 0;
     int m_batch_generation = 0;
+    bool m_structure_changed = false;
     QTimer* m_batch_timer;
 
 public:
@@ -105,8 +111,8 @@ public:
         QMetaObject::invokeMethod(
             this,
             [this] {
-                if (!m_batch_timer->isActive())
-                    set_query(m_query);
+                if (!m_batch_timer->isActive() || m_pending_inventories > 0)
+                    set_query(m_pending_query);
             },
             Qt::QueuedConnection);
     }
@@ -116,8 +122,8 @@ public:
         QMetaObject::invokeMethod(
             this,
             [this] {
-                if (!m_batch_timer->isActive())
-                    set_query(m_query);
+                if (!m_batch_timer->isActive() || m_pending_inventories > 0)
+                    set_query(m_pending_query);
             },
             Qt::QueuedConnection);
     }
@@ -153,6 +159,12 @@ public:
 
     QVariant data(const QModelIndex& index, int role) const override;
 
+    //! Doesn't look at the children, which would create the nodes of a mounted inventory.
+    bool hasChildren(const QModelIndex& parent = QModelIndex()) const override;
+
+    //! Results of the last query are still to come.
+    bool searching() const { return m_batch_timer->isActive() || m_pending_inventories > 0; }
+
     void setSourceModel(QAbstractItemModel* source_model) override;
 
 protected:
@@ -161,7 +173,6 @@ protected:
 private:
     bool filters_match(ProductsModelNode* node, const Query& query) const;
     int free_text_score(ProductsModelNode* node, const Query& query) const;
-    void collect_all_leaves(ProductsModelNode* node, QList<ProductsModelNode*>& out) const;
     void recompute_total_leaf_counts();
     void on_source_structure_changed();
     void on_source_rows_about_to_be_removed(const QModelIndex& parent, int first, int last);
@@ -171,10 +182,15 @@ private:
     // UI thread never blocks for the whole corpus at once.
     void start_scoring();
     void process_score_batch();
+    void search_inventory(InventoryMount* inventory);
+    void add_inventory_result(InventoryMount* inventory, const InventorySearchResult& result);
+    void add_signals(const ProductRef& product, const ProductSignals& scored);
+    void finish_if_complete();
     // Atomically swaps the finished pending scoring results into the
     // committed state and reveals them with a single filter invalidation.
     void finish_scoring();
-    void apply_cutoff_and_coverage(const QHash<ProductsModelNode*, double>& scores,
+    void apply_cutoff_and_coverage(const QHash<ProductRef, double>& scores,
                                     const QSet<double>& distinct_scores, double max_score);
+    void apply_merged_scores();
     void remerge_committed();
 };

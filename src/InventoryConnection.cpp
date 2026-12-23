@@ -124,14 +124,13 @@ std::optional<QVariant> to_variant(const InvDbValue& value)
 }
 
 InventoryConnection::InventoryConnection(const InventoryDbApi* api, std::function<void()> changed)
-        : m_api(*api), m_changed(std::move(changed))
+        : InventoryReader(*api), m_changed(std::move(changed))
 {
     if (m_api.abi_version != INVENTORY_DB_ABI_VERSION)
         throw std::invalid_argument("mount_inventory: this inventory's C interface has another version");
     if (m_api.connect(api, &m_connection) != INV_OK)
         throw std::runtime_error("mount_inventory: cannot connect to the inventory");
-    uint64_t token = 0;
-    const bool ready = _check(m_api.subscribe(m_connection, &InventoryConnection::_notify, this, &token))
+    const bool ready = _check(m_api.subscribe(m_connection, &InventoryConnection::_notify, this, &m_subscription))
         && _check(m_api.current_version(m_connection, &m_version)) && _check(m_api.pin(m_connection, m_version));
     if (!ready)
     {
@@ -145,7 +144,7 @@ InventoryConnection::~InventoryConnection()
     m_api.disconnect(m_connection); // drops pins and subscriptions, and waits for a notification in progress
 }
 
-bool InventoryConnection::_check(int32_t status) const
+bool InventoryReader::_check(int32_t status) const
 {
     if (status != INV_OK && status != INV_NOT_FOUND)
         qWarning() << "Products inventory: a call failed with status" << status;
@@ -155,6 +154,23 @@ bool InventoryConnection::_check(int32_t status) const
 void InventoryConnection::_notify(void* self)
 {
     static_cast<InventoryConnection*>(self)->m_changed();
+}
+
+InventoryReader InventoryConnection::latest() const
+{
+    return _at(INVENTORY_DB_CURRENT);
+}
+
+InventoryReader InventoryReader::_at(uint64_t version) const
+{
+    auto reader = *this;
+    reader.m_version = version;
+    return reader;
+}
+
+void InventoryConnection::stop_notifications()
+{
+    _check(m_api.unsubscribe(m_connection, m_subscription)); // waits for a notification in progress
 }
 
 InventoryConnection::Changes InventoryConnection::update()
@@ -197,7 +213,7 @@ InventoryConnection::Changes InventoryConnection::update()
     return log.changes;
 }
 
-QList<InventoryConnection::NodeId> InventoryConnection::children(NodeId node) const
+QList<InventoryReader::NodeId> InventoryReader::children(NodeId node) const
 {
     InvNodeInfo info {};
     if (!_check(m_api.node(m_connection, m_version, node, &info)) || info.child_count == 0)
@@ -211,7 +227,7 @@ QList<InventoryConnection::NodeId> InventoryConnection::children(NodeId node) co
     return ids;
 }
 
-InventoryConnection::NodeId InventoryConnection::parent(NodeId node) const
+InventoryReader::NodeId InventoryReader::parent(NodeId node) const
 {
     InvNodeInfo info {};
     if (!_check(m_api.node(m_connection, m_version, node, &info)) || info.parent == INVENTORY_DB_NO_NODE)
@@ -219,7 +235,7 @@ InventoryConnection::NodeId InventoryConnection::parent(NodeId node) const
     return info.parent;
 }
 
-QString InventoryConnection::text(NodeId node, InvText which) const
+QString InventoryReader::text(NodeId node, InvText which) const
 {
     QString result;
     _check(m_api.text(
@@ -228,7 +244,7 @@ QString InventoryConnection::text(NodeId node, InvText which) const
     return result;
 }
 
-QMap<QString, QVariant> InventoryConnection::metadata(NodeId node) const
+QMap<QString, QVariant> InventoryReader::metadata(NodeId node) const
 {
     QMap<QString, QVariant> result;
     _check(m_api.meta_all(
@@ -241,4 +257,44 @@ QMap<QString, QVariant> InventoryConnection::metadata(NodeId node) const
         },
         &result));
     return result;
+}
+
+QVariant InventoryReader::metadata(NodeId node, const QByteArray& key) const
+{
+    QVariant result;
+    _check(m_api.meta(
+        m_connection, m_version, node, key.constData(), static_cast<size_t>(key.size()),
+        [](void* ctx, const char*, size_t, const InvDbValue* value)
+        { *static_cast<QVariant*>(ctx) = to_variant(*value).value_or(QVariant {}); }, &result));
+    return result;
+}
+
+void InventoryReader::collect_metadata_keys(NodeId node, QSet<QByteArray>& keys) const
+{
+    _check(m_api.meta_all(
+        m_connection, m_version, node,
+        [](void* ctx, const char* key, size_t size, const InvDbValue*)
+        {
+            auto& keys = *static_cast<QSet<QByteArray>*>(ctx);
+            if (!keys.contains(QByteArray::fromRawData(key, static_cast<qsizetype>(size))))
+                keys.insert(QByteArray(key, static_cast<qsizetype>(size)));
+        },
+        &keys));
+}
+
+QList<InventoryReader::Hit> InventoryReader::search(const QString& query) const
+{
+    QList<Hit> hits;
+    const auto utf8 = query.toUtf8();
+    _check(m_api.search(
+        m_connection, m_version, utf8.constData(), static_cast<size_t>(utf8.size()),
+        [](void* ctx, const uint64_t* nodes, const double* scores, uint32_t count)
+        {
+            auto& hits = *static_cast<QList<Hit>*>(ctx);
+            hits.reserve(hits.size() + count);
+            for (uint32_t i = 0; i < count; ++i)
+                hits.append({ nodes[i], static_cast<int>(scores[i]) });
+        },
+        &hits));
+    return hits;
 }

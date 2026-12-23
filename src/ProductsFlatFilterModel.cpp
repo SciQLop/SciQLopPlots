@@ -1,4 +1,5 @@
 #include "SciQLopPlots/Products/ProductsFlatFilterModel.hpp"
+#include "SciQLopPlots/Products/InventoryMount.hpp"
 #include "SciQLopPlots/Products/ProductsModel.hpp"
 #include "SciQLopPlots/Products/SubsequenceMatcher.hpp"
 #include <QDataStream>
@@ -47,6 +48,7 @@ ProductsFlatFilterModel::ProductsFlatFilterModel(ProductsModel* source, QObject*
     connect(m_source, &QAbstractItemModel::rowsInserted, this, schedule_rebuild);
     connect(m_source, &QAbstractItemModel::rowsRemoved, this, schedule_rebuild);
     connect(m_source, &QAbstractItemModel::modelReset, this, schedule_rebuild);
+    connect(m_source, &ProductsModel::inventory_changed, this, schedule_rebuild);
 
     // Removals can't wait for the coalesced rebuild: ProductsModel::_insert_node
     // deletes the replaced subtree right after endRemoveRows(), so anything we
@@ -79,7 +81,7 @@ QVariant ProductsFlatFilterModel::data(const QModelIndex& index, int role) const
     if (!index.isValid() || index.row() >= m_results.size())
         return {};
 
-    auto* node = m_results[index.row()].node;
+    const auto& product = m_results[index.row()].product;
 
     if (role == ProductsRelevanceScoreRole)
     {
@@ -94,13 +96,13 @@ QVariant ProductsFlatFilterModel::data(const QModelIndex& index, int role) const
         // Same split as ProductsModel::data: the label is presentation, while
         // UserRole is the node's key. Collapsing them here made a product read
         // as its bare path leaf again the moment the user typed a query.
-        return node->display_name();
+        return product.display_name();
     case Qt::UserRole:
-        return node->name();
+        return product.name();
     case Qt::DecorationRole:
-        return node->icon();
+        return product.icon();
     case Qt::ToolTipRole:
-        return node->tooltip();
+        return product.tooltip();
     default:
         return {};
     }
@@ -124,7 +126,7 @@ QMimeData* ProductsFlatFilterModel::mimeData(const QModelIndexList& indexes) con
     {
         if (!index.isValid() || index.row() >= m_results.size())
             continue;
-        auto p = m_results[index.row()].node->path();
+        auto p = m_results[index.row()].product.path();
         stream << p;
         textParts.append(p.join("//"));
     }
@@ -156,6 +158,7 @@ void ProductsFlatFilterModel::drop_results()
     endResetModel();
 
     m_pending_leaves.clear();
+    m_pending_inventories = 0;
     m_pending_raw_signals.clear();
     m_pending_signal_maxes.clear();
     m_batch_cursor = 0;
@@ -164,46 +167,49 @@ void ProductsFlatFilterModel::drop_results()
 void ProductsFlatFilterModel::rebuild()
 {
     drop_results();
+    m_rebuild_timer->stop();
 
-    for (int i = 0; i < m_source->rowCount(); ++i)
-    {
-        auto idx = m_source->index(i, 0);
-        auto* node = static_cast<ProductsModelNode*>(idx.internalPointer());
-        if (node)
-            collect_all_leaves(node, m_pending_leaves);
-    }
-
+    const auto products = SearchableProducts::in(m_source);
+    for (auto* node : products.nodes)
+        m_pending_leaves.append({ node, node->path().join(' '), node->raw_text() });
     if (!m_pending_leaves.isEmpty())
         m_batch_timer->start();
+    m_pending_inventories = static_cast<int>(products.inventories.size());
+    for (auto* inventory : products.inventories)
+        search_inventory(inventory);
+}
+
+void ProductsFlatFilterModel::search_inventory(InventoryMount* inventory)
+{
+    inventory->search(m_query, m_score_signals.any_enabled(), this,
+                      [this, inventory, generation = m_batch_generation](const InventorySearchResult& result)
+                      {
+                          if (generation == m_batch_generation)
+                              add_inventory_result(inventory, result);
+                      });
+}
+
+void ProductsFlatFilterModel::add_inventory_result(InventoryMount* inventory, const InventorySearchResult& result)
+{
+    QList<ScoredProduct> matches;
+    for (const auto& hit : result.hits)
+        add_signals(ProductRef(inventory, hit.product),
+                    { static_cast<double>(hit.score), m_score_signals.scores_for(hit.path) }, matches);
+    append_results(matches);
+    --m_pending_inventories;
+    finalize_if_complete();
 }
 
 QHash<QString, QString> ProductsFlatFilterModel::corpus_snapshot() const
 {
-    QList<LeafEntry> leaves;
-    for (int i = 0; i < m_source->rowCount(); ++i)
-    {
-        auto idx = m_source->index(i, 0);
-        auto* node = static_cast<ProductsModelNode*>(idx.internalPointer());
-        if (node)
-            collect_all_leaves(node, leaves);
-    }
+    const auto products = SearchableProducts::in(m_source);
     QHash<QString, QString> snapshot;
-    snapshot.reserve(leaves.size());
-    for (const auto& leaf : leaves)
-        snapshot.insert(leaf.path_text, leaf.meta_text);
+    for (auto* node : products.nodes)
+        snapshot.insert(node->path().join(' '), node->raw_text());
+    for (const auto* inventory : products.inventories)
+        for (const auto& [path, text] : product_texts(inventory->inventory(), inventory->host()->path().join(' ')))
+            snapshot.insert(path, text);
     return snapshot;
-}
-
-void ProductsFlatFilterModel::collect_all_leaves(ProductsModelNode* node,
-                                                  QList<LeafEntry>& out) const
-{
-    if (node->node_type() == ProductsModelNodeType::PARAMETER)
-    {
-        out.append({ node, node->path().join(' '), node->raw_text() });
-        return;
-    }
-    for (auto* child : node->children_nodes())
-        collect_all_leaves(child, out);
 }
 
 void ProductsFlatFilterModel::process_batch()
@@ -234,52 +240,65 @@ void ProductsFlatFilterModel::process_batch()
                 *out++ = free_text_score(leaf->path_text, leaf->meta_text);
         });
 
-    QList<ScoredNode> batch_results;
+    QList<ScoredProduct> batch_results;
     for (std::size_t idx = 0; idx < candidates.size(); ++idx)
     {
         if (m_batch_generation != generation)
             return;
 
         auto* leaf = candidates[idx];
-        QHash<QString, double> raw_signals;
-        raw_signals.insert(QStringLiteral("fuzzy"), static_cast<double>(fuzzy_scores[idx]));
-        for (const auto& signal_name : m_score_signals.registered_signals())
-        {
-            auto value = m_score_signals.score_for(signal_name, leaf->path_text);
-            if (value)
-                raw_signals.insert(signal_name, *value);
-        }
-
-        m_pending_raw_signals.insert(leaf->node, raw_signals);
-        for (auto it = raw_signals.constBegin(); it != raw_signals.constEnd(); ++it)
-            m_pending_signal_maxes[it.key()]
-                = std::max(m_pending_signal_maxes.value(it.key(), 0.0), it.value());
-
-        // Provisional merge using the running max-so-far, so results keep
-        // streaming in progressively during the scan (as today) -- raw
-        // scores >0 always normalize to >0 regardless of which max is
-        // used, so a leaf shown here never has to be retracted, only
-        // re-ranked, once finalize_batch() recomputes with the true maxes.
-        auto merged = merge_scores(raw_signals, m_merge_strategy, m_signal_weights,
-                                    m_pending_signal_maxes, m_override_signal);
-        if (merged && *merged > 0.0)
-        {
-            batch_results.append({ leaf->node, *merged });
-            m_max_score = std::max(m_max_score, *merged);
-        }
+        add_signals(leaf->node,
+                    { static_cast<double>(fuzzy_scores[idx]), m_score_signals.scores_for(leaf->path_text) },
+                    batch_results);
     }
-
-    if (!batch_results.isEmpty())
-    {
-        int first = m_results.size();
-        beginInsertRows(QModelIndex(), first, first + batch_results.size() - 1);
-        m_results.append(batch_results);
-        endInsertRows();
-    }
+    append_results(batch_results);
 
     m_batch_cursor = end;
 
     if (m_batch_cursor >= m_pending_leaves.size())
+    {
+        m_batch_timer->stop();
+        finalize_if_complete();
+    }
+}
+
+void ProductsFlatFilterModel::add_signals(const ProductRef& product, const ProductSignals& scored,
+                                          QList<ScoredProduct>& matches)
+{
+    if (scored.fuzzy <= 0 && scored.external.isEmpty())
+        return;
+    const auto by_name = scored.by_name();
+    m_pending_raw_signals.insert(product, scored);
+    for (const auto& [name, score] : by_name.asKeyValueRange())
+        m_pending_signal_maxes[name] = std::max(m_pending_signal_maxes.value(name, 0.0), score);
+
+    // Provisional merge using the running max-so-far, so results keep
+    // streaming in progressively during the scan (as today) -- raw
+    // scores >0 always normalize to >0 regardless of which max is
+    // used, so a leaf shown here never has to be retracted, only
+    // re-ranked, once finalize_batch() recomputes with the true maxes.
+    const auto merged
+        = merge_scores(by_name, m_merge_strategy, m_signal_weights, m_pending_signal_maxes, m_override_signal);
+    if (merged && *merged > 0.0)
+    {
+        matches.append({ product, *merged });
+        m_max_score = std::max(m_max_score, *merged);
+    }
+}
+
+void ProductsFlatFilterModel::append_results(const QList<ScoredProduct>& matches)
+{
+    if (matches.isEmpty())
+        return;
+    const int first = m_results.size();
+    beginInsertRows(QModelIndex(), first, first + matches.size() - 1);
+    m_results.append(matches);
+    endInsertRows();
+}
+
+void ProductsFlatFilterModel::finalize_if_complete()
+{
+    if (!m_batch_timer->isActive() && m_pending_inventories == 0)
         finalize_batch();
 }
 
@@ -295,7 +314,7 @@ void ProductsFlatFilterModel::finalize_batch()
     m_max_score = 0;
     for (auto& scored : m_results)
     {
-        auto merged = merge_scores(m_node_raw_signals.value(scored.node), m_merge_strategy,
+        auto merged = merge_scores(m_node_raw_signals.value(scored.product).by_name(), m_merge_strategy,
                                     m_signal_weights, m_signal_maxes, m_override_signal);
         scored.score = merged.value_or(0.0);
         m_max_score = std::max(m_max_score, scored.score);
@@ -322,7 +341,7 @@ void ProductsFlatFilterModel::remerge_committed()
     m_max_score = 0;
     for (auto it = m_node_raw_signals.constBegin(); it != m_node_raw_signals.constEnd(); ++it)
     {
-        auto merged = merge_scores(it.value(), m_merge_strategy, m_signal_weights, m_signal_maxes,
+        auto merged = merge_scores(it.value().by_name(), m_merge_strategy, m_signal_weights, m_signal_maxes,
                                     m_override_signal);
         if (merged && *merged > 0.0)
         {
@@ -331,7 +350,7 @@ void ProductsFlatFilterModel::remerge_committed()
         }
     }
     std::sort(m_results.begin(), m_results.end(),
-              [](const ScoredNode& a, const ScoredNode& b) { return a.score > b.score; });
+              [](const ScoredProduct& a, const ScoredProduct& b) { return a.score > b.score; });
     endResetModel();
 }
 
@@ -343,25 +362,25 @@ void ProductsFlatFilterModel::sort_and_remap_results()
     // to whatever lands on their old row after the sort.
     emit layoutAboutToBeChanged();
     const QModelIndexList old_indexes = persistentIndexList();
-    QList<ProductsModelNode*> old_nodes;
-    old_nodes.reserve(old_indexes.size());
+    QList<ProductRef> old_products;
+    old_products.reserve(old_indexes.size());
     for (const auto& idx : old_indexes)
-        old_nodes.append(m_results[idx.row()].node);
+        old_products.append(m_results[idx.row()].product);
 
     std::sort(m_results.begin(), m_results.end(),
-              [](const ScoredNode& a, const ScoredNode& b) { return a.score > b.score; });
+              [](const ScoredProduct& a, const ScoredProduct& b) { return a.score > b.score; });
 
     if (!old_indexes.isEmpty())
     {
-        QHash<ProductsModelNode*, int> new_rows;
+        QHash<ProductRef, int> new_rows;
         new_rows.reserve(m_results.size());
         for (int row = 0; row < m_results.size(); ++row)
-            new_rows.insert(m_results[row].node, row);
+            new_rows.insert(m_results[row].product, row);
         QModelIndexList new_indexes;
         new_indexes.reserve(old_indexes.size());
         for (qsizetype i = 0; i < old_indexes.size(); ++i)
             new_indexes.append(
-                index(new_rows.value(old_nodes[i], -1), old_indexes[i].column()));
+                index(new_rows.value(old_products[i], -1), old_indexes[i].column()));
         changePersistentIndexList(old_indexes, new_indexes);
     }
     emit layoutChanged();

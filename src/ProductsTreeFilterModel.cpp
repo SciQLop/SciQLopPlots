@@ -1,4 +1,5 @@
 #include "SciQLopPlots/Products/ProductsTreeFilterModel.hpp"
+#include "SciQLopPlots/Products/InventoryMount.hpp"
 #include "SciQLopPlots/Products/ProductsModel.hpp"
 #include "SciQLopPlots/Products/SubsequenceMatcher.hpp"
 #include <QDateTime>
@@ -7,12 +8,14 @@
 #include <cpp_utils/threading/parallel_chunks.hpp>
 #include <magic_enum/magic_enum.hpp>
 #include <span>
+#include <utility>
 #include <vector>
 
 ProductsTreeFilterModel::ProductsTreeFilterModel(QObject* parent)
     : QSortFilterProxyModel(parent)
 {
-    setRecursiveFilteringEnabled(true);
+    // Not setRecursiveFilteringEnabled(): it walks every row below each folder, which would create all the nodes of
+    // a mounted inventory. m_coverage already knows which folders hold a match.
     setDynamicSortFilter(true);
     setFilterCaseSensitivity(Qt::CaseInsensitive);
 
@@ -60,6 +63,9 @@ void ProductsTreeFilterModel::setSourceModel(QAbstractItemModel* source_model)
                 &ProductsTreeFilterModel::on_source_structure_changed);
         connect(source_model, &QAbstractItemModel::modelReset, this,
                 &ProductsTreeFilterModel::on_source_structure_changed);
+        if (auto* products = qobject_cast<ProductsModel*>(source_model))
+            connect(products, &ProductsModel::inventory_changed, this,
+                    &ProductsTreeFilterModel::on_source_structure_changed);
         connect(source_model, &QAbstractItemModel::rowsAboutToBeRemoved, this,
                 &ProductsTreeFilterModel::on_source_rows_about_to_be_removed);
     }
@@ -68,8 +74,8 @@ void ProductsTreeFilterModel::setSourceModel(QAbstractItemModel* source_model)
 
 void ProductsTreeFilterModel::on_source_structure_changed()
 {
-    recompute_total_leaf_counts();
-    m_pending_query = m_query;
+    // Coverage is counted again with the new scores: until then, folders go on showing what they showed.
+    m_structure_changed = true;
     start_scoring();
 }
 
@@ -90,14 +96,17 @@ void ProductsTreeFilterModel::on_source_rows_about_to_be_removed(const QModelInd
         auto* node = static_cast<ProductsModelNode*>(source->index(row, 0, parent).internalPointer());
         if (!node)
             continue;
-        m_node_scores.remove(node);
-        m_node_raw_signals.remove(node);
-        QList<ProductsModelNode*> leaves;
-        collect_all_leaves(node, leaves);
-        for (auto* leaf : leaves)
+        SearchableProducts removed;
+        removed.add(node);
+        for (auto* leaf : std::as_const(removed.nodes))
         {
             m_node_scores.remove(leaf);
             m_node_raw_signals.remove(leaf);
+        }
+        for (const auto* inventory : std::as_const(removed.inventories))
+        {
+            m_node_scores.removeIf([&](const auto& item) { return item.key().is_of(inventory); });
+            m_node_raw_signals.removeIf([&](const auto& item) { return item.key().is_of(inventory); });
         }
     }
 }
@@ -105,21 +114,7 @@ void ProductsTreeFilterModel::on_source_rows_about_to_be_removed(const QModelInd
 void ProductsTreeFilterModel::recompute_total_leaf_counts()
 {
     m_coverage.clear();
-
-    auto* source = sourceModel();
-    if (!source)
-        return;
-
-    QList<ProductsModelNode*> leaves;
-    for (int i = 0; i < source->rowCount(); ++i)
-    {
-        auto idx = source->index(i, 0);
-        auto* node = static_cast<ProductsModelNode*>(idx.internalPointer());
-        if (node)
-            collect_all_leaves(node, leaves);
-    }
-
-    for (auto* node : leaves)
+    for (auto* node : SearchableProducts::in(sourceModel()).nodes)
         for (auto* ancestor = node->parent_node(); ancestor != nullptr;
              ancestor = ancestor->parent_node())
             m_coverage[ancestor].total += 1;
@@ -143,13 +138,13 @@ bool ProductsTreeFilterModel::filterAcceptsRow(int source_row,
         return false;
 
     // Only PARAMETER leaves can independently satisfy a query — folders and
-    // any other non-leaf node stay visible exclusively via
-    // setRecursiveFilteringEnabled(true) when a descendant leaf matches,
-    // never because their own (often short, cheap-to-match) path text
-    // happens to score well. Mirrors ProductsFlatFilterModel, which never
-    // considers non-PARAMETER nodes as candidates in the first place.
+    // any other non-leaf node stay visible exclusively when a descendant
+    // leaf matches, never because their own (often short, cheap-to-match)
+    // path text happens to score well. Mirrors ProductsFlatFilterModel,
+    // which never considers non-PARAMETER nodes as candidates in the first
+    // place.
     if (node->node_type() != ProductsModelNodeType::PARAMETER)
-        return false;
+        return m_coverage.value(node).matched > 0;
 
     auto it = m_node_scores.constFind(node);
     return it != m_node_scores.constEnd() && it.value() >= m_score_cutoff;
@@ -176,27 +171,21 @@ QVariant ProductsTreeFilterModel::data(const QModelIndex& index, int role) const
         auto* node = static_cast<ProductsModelNode*>(mapToSource(index).internalPointer());
         if (!node || node->node_type() == ProductsModelNodeType::PARAMETER)
             return {};
-        auto it = m_coverage.constFind(node);
-        if (it == m_coverage.constEnd() || it.value().total == 0)
+        const auto [matched, own_total] = m_coverage.value(node);
+        const int total = own_total + m_inventory_totals.value(node);
+        if (total == 0)
             return {};
-        int matched = it.value().matched;
-        int total = it.value().total;
         return QString("%1/%2 (%3%)")
             .arg(matched).arg(total).arg(qRound(matched * 100.0 / total));
     }
     return QSortFilterProxyModel::data(index, role);
 }
 
-void ProductsTreeFilterModel::collect_all_leaves(ProductsModelNode* node,
-                                                  QList<ProductsModelNode*>& out) const
+bool ProductsTreeFilterModel::hasChildren(const QModelIndex& parent) const
 {
-    if (node->node_type() == ProductsModelNodeType::PARAMETER)
-    {
-        out.append(node);
-        return;
-    }
-    for (auto* child : node->children_nodes())
-        collect_all_leaves(child, out);
+    // A folder shows when something below it does.
+    return parent.isValid() ? sourceModel() != nullptr && sourceModel()->hasChildren(mapToSource(parent))
+                            : QSortFilterProxyModel::hasChildren(parent);
 }
 
 void ProductsTreeFilterModel::start_scoring()
@@ -206,25 +195,60 @@ void ProductsTreeFilterModel::start_scoring()
 
     m_pending_raw_signals.clear();
     m_pending_signal_maxes.clear();
-    m_pending_leaves.clear();
+    m_pending_inventory_totals.clear();
 
-    auto* source = sourceModel();
-    if (source)
-    {
-        for (int i = 0; i < source->rowCount(); ++i)
-        {
-            auto idx = source->index(i, 0);
-            auto* node = static_cast<ProductsModelNode*>(idx.internalPointer());
-            if (node)
-                collect_all_leaves(node, m_pending_leaves);
-        }
-    }
-
+    const auto products = SearchableProducts::in(sourceModel());
+    m_pending_leaves = products.nodes;
     m_batch_cursor = 0;
-    if (m_pending_leaves.isEmpty())
-        finish_scoring();
-    else
+    if (!m_pending_leaves.isEmpty())
         m_batch_timer->start();
+
+    // Without a query every row shows: nothing to ask.
+    const bool has_query = !m_pending_query.free_text_tokens.isEmpty() || !m_pending_query.filters.isEmpty();
+    m_pending_inventories = has_query ? static_cast<int>(products.inventories.size()) : 0;
+    if (has_query)
+        for (auto* inventory : products.inventories)
+            search_inventory(inventory);
+    finish_if_complete();
+}
+
+void ProductsTreeFilterModel::search_inventory(InventoryMount* inventory)
+{
+    inventory->search(m_pending_query, m_score_signals.any_enabled(), this,
+                      [this, inventory, generation = m_batch_generation](const InventorySearchResult& result)
+                      {
+                          if (generation == m_batch_generation)
+                              add_inventory_result(inventory, result);
+                      });
+}
+
+void ProductsTreeFilterModel::add_inventory_result(InventoryMount* inventory, const InventorySearchResult& result)
+{
+    for (const auto& hit : result.hits)
+        add_signals(ProductRef(inventory, hit.product),
+                    { static_cast<double>(hit.score), m_score_signals.scores_for(hit.path) });
+    const auto& totals = result.inventory->totals;
+    for (const auto& [folder, total] : totals.asKeyValueRange())
+        m_pending_inventory_totals[ProductRef(inventory, folder)] += total;
+    for (auto above = ProductRef(inventory->host()).parent(); !above.is_null(); above = above.parent())
+        m_pending_inventory_totals[above] += totals.value(InventoryReader::root);
+    --m_pending_inventories;
+    finish_if_complete();
+}
+
+void ProductsTreeFilterModel::add_signals(const ProductRef& product, const ProductSignals& scored)
+{
+    if (scored.fuzzy <= 0 && scored.external.isEmpty())
+        return;
+    m_pending_raw_signals.insert(product, scored);
+    for (const auto& [name, score] : scored.by_name().asKeyValueRange())
+        m_pending_signal_maxes[name] = std::max(m_pending_signal_maxes.value(name, 0.0), score);
+}
+
+void ProductsTreeFilterModel::finish_if_complete()
+{
+    if (!searching())
+        finish_scoring();
 }
 
 // Runs on the UI thread, but bounded to BATCH_SIZE leaves per tick so the
@@ -253,6 +277,7 @@ void ProductsTreeFilterModel::process_score_batch()
             candidates.push_back(node);
     }
 
+    const bool has_external = m_score_signals.any_enabled();
     std::vector<int> fuzzy_scores(candidates.size());
     cpp_utils::threading::parallel_chunks_transform(
         candidates, fuzzy_scores.data(), /*min_chunk_size=*/0,
@@ -268,19 +293,9 @@ void ProductsTreeFilterModel::process_score_batch()
             return;
 
         auto* node = candidates[idx];
-        QHash<QString, double> raw_signals;
-        raw_signals.insert(QStringLiteral("fuzzy"), static_cast<double>(fuzzy_scores[idx]));
-        for (const auto& signal_name : m_score_signals.registered_signals())
-        {
-            auto value = m_score_signals.score_for(signal_name, node->path().join(' '));
-            if (value)
-                raw_signals.insert(signal_name, *value);
-        }
-
-        m_pending_raw_signals.insert(node, raw_signals);
-        for (auto it = raw_signals.constBegin(); it != raw_signals.constEnd(); ++it)
-            m_pending_signal_maxes[it.key()]
-                = std::max(m_pending_signal_maxes.value(it.key(), 0.0), it.value());
+        add_signals(node, { static_cast<double>(fuzzy_scores[idx]),
+                            has_external ? m_score_signals.scores_for(node->path().join(' '))
+                                         : QHash<QString, double> {} });
     }
 
     m_batch_cursor = end;
@@ -288,33 +303,20 @@ void ProductsTreeFilterModel::process_score_batch()
     if (m_batch_cursor >= m_pending_leaves.size())
     {
         m_batch_timer->stop();
-        finish_scoring();
+        finish_if_complete();
     }
 }
 
 void ProductsTreeFilterModel::finish_scoring()
 {
     beginFilterChange();
+    if (std::exchange(m_structure_changed, false))
+        recompute_total_leaf_counts();
     m_query = m_pending_query;
     m_node_raw_signals = m_pending_raw_signals;
     m_signal_maxes = m_pending_signal_maxes;
-
-    QHash<ProductsModelNode*, double> merged_scores;
-    QSet<double> distinct_scores;
-    double max_score = 0;
-    for (auto it = m_node_raw_signals.constBegin(); it != m_node_raw_signals.constEnd(); ++it)
-    {
-        auto merged = merge_scores(it.value(), m_merge_strategy, m_signal_weights, m_signal_maxes,
-                                    m_override_signal);
-        if (merged && *merged > 0.0)
-        {
-            merged_scores.insert(it.key(), *merged);
-            distinct_scores.insert(*merged);
-            max_score = std::max(max_score, *merged);
-        }
-    }
-
-    apply_cutoff_and_coverage(merged_scores, distinct_scores, max_score);
+    m_inventory_totals = m_pending_inventory_totals;
+    apply_merged_scores();
     endFilterChange();
 }
 
@@ -326,13 +328,19 @@ void ProductsTreeFilterModel::remerge_committed()
 {
     if (m_node_raw_signals.isEmpty())
         return;
+    beginFilterChange();
+    apply_merged_scores();
+    endFilterChange();
+}
 
-    QHash<ProductsModelNode*, double> merged_scores;
+void ProductsTreeFilterModel::apply_merged_scores()
+{
+    QHash<ProductRef, double> merged_scores;
     QSet<double> distinct_scores;
     double max_score = 0;
     for (auto it = m_node_raw_signals.constBegin(); it != m_node_raw_signals.constEnd(); ++it)
     {
-        auto merged = merge_scores(it.value(), m_merge_strategy, m_signal_weights, m_signal_maxes,
+        auto merged = merge_scores(it.value().by_name(), m_merge_strategy, m_signal_weights, m_signal_maxes,
                                     m_override_signal);
         if (merged && *merged > 0.0)
         {
@@ -341,10 +349,7 @@ void ProductsTreeFilterModel::remerge_committed()
             max_score = std::max(max_score, *merged);
         }
     }
-
-    beginFilterChange();
     apply_cutoff_and_coverage(merged_scores, distinct_scores, max_score);
-    endFilterChange();
 }
 
 // Raw free-text scores are a small, coarse, query/corpus-dependent scale
@@ -354,7 +359,7 @@ void ProductsTreeFilterModel::remerge_committed()
 // values found for the current query and keep only the top
 // m_max_score_tiers of them.
 void ProductsTreeFilterModel::apply_cutoff_and_coverage(
-    const QHash<ProductsModelNode*, double>& scores, const QSet<double>& distinct_scores,
+    const QHash<ProductRef, double>& scores, const QSet<double>& distinct_scores,
     double max_score)
 {
     m_node_scores = scores;
@@ -373,14 +378,13 @@ void ProductsTreeFilterModel::apply_cutoff_and_coverage(
     int tier_index = std::min(m_max_score_tiers, static_cast<int>(sorted_scores.size())) - 1;
     m_score_cutoff = sorted_scores[tier_index];
 
+    QHash<ProductRef, int> matched_in;
     for (auto it = scores.constBegin(); it != scores.constEnd(); ++it)
-    {
-        if (it.value() < m_score_cutoff)
-            continue;
-        for (auto* ancestor = it.key()->parent_node(); ancestor != nullptr;
-             ancestor = ancestor->parent_node())
-            m_coverage[ancestor].matched += 1;
-    }
+        if (it.value() >= m_score_cutoff)
+            ++matched_in[it.key().parent()];
+    for (const auto& [folder, matched] : matched_in.asKeyValueRange())
+        for (auto above = folder; !above.is_null(); above = above.parent())
+            m_coverage[above].matched += matched;
 }
 
 bool ProductsTreeFilterModel::filters_match(ProductsModelNode* node, const Query& query) const

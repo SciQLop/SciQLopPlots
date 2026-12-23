@@ -28,6 +28,21 @@
 #include <memory>
 #include <optional>
 
+// What each signal says about one product, before merge_scores(). The native lexical score is stored apart: with no
+// other signal, tens of thousands of matches need no hash each.
+struct ProductSignals
+{
+    double fuzzy = 0;
+    QHash<QString, double> external;
+
+    QHash<QString, double> by_name() const
+    {
+        auto all = external;
+        all.insert(QStringLiteral("fuzzy"), fuzzy);
+        return all;
+    }
+};
+
 // Holds N independently-named, externally-supplied per-leaf score signals
 // (e.g. "bm25", "semantic"), each later blended with the native lexical
 // score by ScoreMerge.hpp's merge_scores(). Every method is safe to call
@@ -44,6 +59,11 @@ public:
     void set_signal_enabled(const QString& signal_name, bool enabled);
     bool signal_enabled(const QString& signal_name) const;
     QStringList registered_signals() const;
+
+    bool any_enabled() const;
+
+    // Of the enabled signals that scored the product at path_key.
+    QHash<QString, double> scores_for(const QString& path_key) const;
 
     // Absent != zero -- a leaf a signal hasn't scored yet must not be
     // treated as a genuine zero score by max-tracking or by Override's

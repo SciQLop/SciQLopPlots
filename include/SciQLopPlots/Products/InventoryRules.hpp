@@ -22,12 +22,13 @@
 #pragma once
 #include "SciQLopPlots/Products/InventoryConnection.hpp"
 #include "SciQLopPlots/enums.hpp"
+#include <functional>
 
 //! How Speasy's inventory reads as a products tree: what is a product, what stays out, and the metadata computed for
 //! each product. Pure functions of an inventory version.
 namespace inventory_rules
 {
-using NodeId = InventoryConnection::NodeId;
+using NodeId = InventoryReader::NodeId;
 
 struct Content
 {
@@ -35,13 +36,26 @@ struct Content
     ParameterType type = ParameterType::NotAParameter;
 };
 
-bool is_product(const InventoryConnection& inventory, NodeId node);
+bool is_product(const InventoryReader& inventory, NodeId node);
 
 //! Products to plot, and folders with at least one of them somewhere below.
-bool is_visible(const InventoryConnection& inventory, NodeId node);
+bool is_visible(const InventoryReader& inventory, NodeId node);
 
-QList<NodeId> visible_children(const InventoryConnection& inventory, NodeId node);
+//! The first level goes by its key ("cda"), the rest by its display name.
+QString shown_name(const InventoryReader& inventory, NodeId node);
 
-Content product_content(const InventoryConnection& inventory, NodeId node);
-Content folder_content(const InventoryConnection& inventory, NodeId node);
+QList<NodeId> visible_children(const InventoryReader& inventory, NodeId node);
+
+//! Every visible product with the folder holding it, in tree order.
+void for_each_product(const InventoryReader& inventory, NodeId folder,
+                      const std::function<void(NodeId product, NodeId folder)>& visit);
+
+Content product_content(const InventoryReader& inventory, NodeId node);
+//! The fields product_content() computes: the store itself doesn't know them.
+const QStringList& computed_fields();
+
+//! One field as text, "type" included, without reading the others.
+QString field_value(const InventoryReader& inventory, NodeId node, const QString& field);
+
+Content folder_content(const InventoryReader& inventory, NodeId node);
 }

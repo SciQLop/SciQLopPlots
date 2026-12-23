@@ -27,6 +27,7 @@
 #include "SciQLopPlots/Products/QueryLineEdit.hpp"
 #include "SciQLopPlots/Products/QueryParser.hpp"
 #include <QAbstractItemView>
+#include "SciQLopPlots/Products/InventoryMount.hpp"
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListView>
@@ -36,6 +37,7 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 #include <magic_enum/magic_enum.hpp>
+#include <memory>
 
 ProductsView::ProductsView(QWidget* parent) : QWidget(parent)
 {
@@ -115,6 +117,8 @@ ProductsView::ProductsView(QWidget* parent) : QWidget(parent)
     for (auto signal : { &QAbstractItemModel::rowsInserted, &QAbstractItemModel::rowsRemoved })
         connect(ProductsModel::instance(), signal, this,
                 [this]() { m_completion_refresh_timer->start(); });
+    connect(ProductsModel::instance(), &ProductsModel::inventory_changed, this,
+            [this]() { m_completion_refresh_timer->start(); });
 
     refresh_completions();
 }
@@ -175,34 +179,23 @@ void ProductsView::refresh_completions()
     QSet<QString> providers;
     QSet<QString> metadata_keys;
 
-    std::function<void(ProductsModelNode*)> walk = [&](ProductsModelNode* node) {
-        if (node->node_type() == ProductsModelNodeType::PARAMETER)
-        {
-            product_names.append(node->name());
-            if (!node->provider().isEmpty())
-                providers.insert(node->provider());
-            for (auto it = node->metadata().constBegin(); it != node->metadata().constEnd();
-                 ++it)
-            {
-                if (!field_names.contains(it.key()))
-                    metadata_keys.insert(it.key());
-                auto val_str = it.value().toString();
-                if (!val_str.isEmpty())
-                    field_values[it.key()].append(val_str);
-            }
-        }
-        for (auto* child : node->children_nodes())
-            walk(child);
-    };
-
-    auto* model = ProductsModel::instance();
-    for (int i = 0; i < model->rowCount(); ++i)
+    const auto products = SearchableProducts::in(ProductsModel::instance());
+    for (const auto* node : products.nodes)
     {
-        auto idx = model->index(i, 0);
-        auto* node = static_cast<ProductsModelNode*>(idx.internalPointer());
-        if (node)
-            walk(node);
+        product_names.append(node->name());
+        if (!node->provider().isEmpty())
+            providers.insert(node->provider());
+        const auto metadata = node->metadata();
+        for (const auto& [key, value] : metadata.asKeyValueRange())
+        {
+            if (!field_names.contains(key))
+                metadata_keys.insert(key);
+            if (const auto text = value.toString(); !text.isEmpty())
+                field_values[key].append(text);
+        }
     }
+    for (const auto* inventory : products.inventories)
+        providers.insert(inventory->provider());
 
     field_values["provider"] = providers.values();
     for (const auto& key : metadata_keys)
@@ -212,11 +205,54 @@ void ProductsView::refresh_completions()
         it.value().removeDuplicates();
 
     m_query_line_edit->set_completions(field_names, field_values, product_names);
+    m_query_line_edit->set_value_source({});
+    set_known_fields(field_names);
+    complete_from_inventories(products.inventories, field_names, field_values, product_names);
+}
 
+void ProductsView::set_known_fields(const QStringList& field_names)
+{
     QSet<QString> known_fields_set;
     for (const auto& f : field_names)
         known_fields_set.insert(f.toLower());
     m_query_line_edit->set_known_fields(known_fields_set);
+}
+
+//! Field names come once the background read ends; their values are read when asked for: copying them all would take
+//! as much memory as the nodes this avoids.
+void ProductsView::complete_from_inventories(const QList<InventoryMount*>& inventories, const QStringList& field_names,
+                                             const QMap<QString, QStringList>& field_values,
+                                             const QStringList& product_names)
+{
+    struct Known
+    {
+        QStringList field_names;
+        QList<std::pair<QPointer<InventoryMount>, std::shared_ptr<const InventoryProducts>>> inventories;
+    };
+    const auto known = std::make_shared<Known>(Known { field_names, {} });
+    const auto values = [known, built_in = QStringList { "provider", "type", "after", "before" }](const QString& field)
+    {
+        QStringList found;
+        if (!built_in.contains(field))
+            for (const auto& [mount, products] : std::as_const(known->inventories))
+                if (mount && mount->host())
+                    found += distinct_values(mount->inventory(), *products, field);
+        found.removeDuplicates();
+        return found;
+    };
+    for (auto* inventory : inventories)
+        inventory->list_fields(
+            this,
+            [=, this](const QSet<QString>& fields, std::shared_ptr<const InventoryProducts> products)
+            {
+                known->inventories.append({ inventory, std::move(products) });
+                for (const auto& field : fields)
+                    if (!known->field_names.contains(field))
+                        known->field_names.append(field);
+                m_query_line_edit->set_completions(known->field_names, field_values, product_names);
+                m_query_line_edit->set_value_source(values);
+                set_known_fields(known->field_names);
+            });
 }
 
 void ProductsView::set_search_help(const QString& html)

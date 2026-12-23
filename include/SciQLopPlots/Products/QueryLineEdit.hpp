@@ -24,6 +24,7 @@
 #include <QMap>
 #include <QSet>
 #include <QTextEdit>
+#include <functional>
 
 class QueryHighlighter;
 class QListView;
@@ -41,6 +42,8 @@ class QueryLineEdit : public QTextEdit
     QStringList m_field_names;
     QMap<QString, QStringList> m_field_values;
     QStringList m_product_names;
+    std::function<QStringList(const QString&)> m_value_source;
+    QHash<QString, QStringList> m_sourced_values;
     QString m_help_override;
 
 public:
@@ -49,6 +52,9 @@ public:
     void set_completions(const QStringList& field_names,
                          const QMap<QString, QStringList>& field_values,
                          const QStringList& product_names);
+
+    //! Gives the values of a field when its completion is asked for, on top of set_completions()'s.
+    void set_value_source(std::function<QStringList(const QString& field)> source);
 
     void set_known_fields(const QSet<QString>& fields);
 
@@ -66,6 +72,7 @@ protected:
 private:
     void on_text_changed();
     void update_completions();
+    QStringList values_of(const QString& field);
     void accept_completion();
     void show_all_keywords();
     void show_popup(const QStringList& items);

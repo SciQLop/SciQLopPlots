@@ -109,6 +109,10 @@ public:
     void mount_inventory(const QStringList& path, const InventoryDbApi* inventory, const QString& provider,
                          const QMap<QString, QVariant>& archives);
 
+    //! The content of a mounted inventory changed, maybe only where no node exists yet: rowsInserted and rowsRemoved
+    //! tell about nodes.
+    Q_SIGNAL void inventory_changed();
+
     //! Nodes created so far for the inventory mounted at \a path.
     qsizetype loaded_node_count(const QStringList& path) const;
 

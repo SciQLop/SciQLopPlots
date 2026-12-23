@@ -20,6 +20,7 @@
 -- Mail : alexis.jeandet@member.fsf.org
 ----------------------------------------------------------------------------*/
 #pragma once
+#include "SciQLopPlots/Products/ProductRef.hpp"
 #include "SciQLopPlots/Products/QueryParser.hpp"
 #include "SciQLopPlots/Products/ProductsScoreRoles.hpp"
 #include "SciQLopPlots/Products/ScoreSignalRegistry.hpp"
@@ -31,6 +32,7 @@
 
 class ProductsModel;
 class ProductsModelNode;
+struct InventorySearchResult;
 
 class ProductsFlatFilterModel : public QAbstractListModel
 {
@@ -38,12 +40,12 @@ class ProductsFlatFilterModel : public QAbstractListModel
     ProductsModel* m_source;
     Query m_query;
 
-    struct ScoredNode
+    struct ScoredProduct
     {
-        ProductsModelNode* node;
+        ProductRef product;
         double score;
     };
-    QList<ScoredNode> m_results;
+    QList<ScoredProduct> m_results;
     double m_max_score = 0;
 
     ScoreSignalRegistry m_score_signals;
@@ -56,7 +58,7 @@ class ProductsFlatFilterModel : public QAbstractListModel
     // set_signal_weight()/set_override_signal() can cheaply re-merge
     // without re-running the DP scorer over the whole corpus -- mirrors
     // ProductsTreeFilterModel's set_max_score_tiers cheap-rerank pattern.
-    QHash<ProductsModelNode*, QHash<QString, double>> m_node_raw_signals;
+    QHash<ProductRef, ProductSignals> m_node_raw_signals;
     QHash<QString, double> m_signal_maxes;
 
     struct LeafEntry
@@ -66,6 +68,7 @@ class ProductsFlatFilterModel : public QAbstractListModel
         QString meta_text;
     };
     QList<LeafEntry> m_pending_leaves;
+    int m_pending_inventories = 0; // mounted inventories still being searched, in the background
     int m_batch_cursor = 0;
     int m_batch_generation = 0;
     QTimer* m_batch_timer;
@@ -81,7 +84,7 @@ class ProductsFlatFilterModel : public QAbstractListModel
     // Scratch state accumulated across batches; committed into
     // m_node_raw_signals/m_signal_maxes only once the whole corpus has
     // been scanned (see finalize_batch()).
-    QHash<ProductsModelNode*, QHash<QString, double>> m_pending_raw_signals;
+    QHash<ProductRef, ProductSignals> m_pending_raw_signals;
     QHash<QString, double> m_pending_signal_maxes;
 
     // Was 200 (2026-07-15, pre-parallelization): sized purely to keep each
@@ -108,7 +111,7 @@ public:
         QMetaObject::invokeMethod(
             this,
             [this] {
-                if (!m_batch_timer->isActive())
+                if (!m_batch_timer->isActive() || m_pending_inventories > 0)
                     set_query(m_query);
             },
             Qt::QueuedConnection);
@@ -119,7 +122,7 @@ public:
         QMetaObject::invokeMethod(
             this,
             [this] {
-                if (!m_batch_timer->isActive())
+                if (!m_batch_timer->isActive() || m_pending_inventories > 0)
                     set_query(m_query);
             },
             Qt::QueuedConnection);
@@ -159,6 +162,12 @@ public:
     // needing to walk ProductsModelNode itself.
     QHash<QString, QString> corpus_snapshot() const;
 
+    //! Results of the last query are still to come.
+    bool searching() const
+    {
+        return m_batch_timer->isActive() || m_rebuild_timer->isActive() || m_pending_inventories > 0;
+    }
+
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     Qt::ItemFlags flags(const QModelIndex& index) const override;
@@ -171,8 +180,13 @@ private:
     // Drops every node pointer held by the model. Must run synchronously
     // while the nodes are still alive (see the removal connections).
     void drop_results();
-    void collect_all_leaves(ProductsModelNode* node, QList<LeafEntry>& out) const;
     void process_batch();
+    void search_inventory(InventoryMount* inventory);
+    void add_inventory_result(InventoryMount* inventory, const InventorySearchResult& result);
+    // Keeps the signals and, when they make a match, adds it to matches.
+    void add_signals(const ProductRef& product, const ProductSignals& scored, QList<ScoredProduct>& matches);
+    void append_results(const QList<ScoredProduct>& matches);
+    void finalize_if_complete();
     void finalize_batch();
     void remerge_committed();
     void sort_and_remap_results();

@@ -1,5 +1,6 @@
 #include "SciQLopPlots/Products/ScoreSignalRegistry.hpp"
 #include <QMutexLocker>
+#include <algorithm>
 
 void ScoreSignalRegistry::set_scores(const QString& signal_name,
                                       const QHash<QString, QVariant>& scores)
@@ -47,4 +48,19 @@ std::optional<double> ScoreSignalRegistry::score_for(const QString& signal_name,
     if (it == snapshot->constEnd())
         return std::nullopt;
     return it.value();
+}
+
+bool ScoreSignalRegistry::any_enabled() const
+{
+    const auto names = registered_signals();
+    return std::any_of(names.begin(), names.end(), [this](const QString& name) { return signal_enabled(name); });
+}
+
+QHash<QString, double> ScoreSignalRegistry::scores_for(const QString& path_key) const
+{
+    QHash<QString, double> scores;
+    for (const auto& name : registered_signals())
+        if (const auto score = score_for(name, path_key))
+            scores.insert(name, *score);
+    return scores;
 }

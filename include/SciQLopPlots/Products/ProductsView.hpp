@@ -21,6 +21,7 @@
 ----------------------------------------------------------------------------*/
 #pragma once
 #include "SciQLopPlots/Products/ScoreMerge.hpp"
+#include <QMap>
 #include <QObject>
 #include <QStringList>
 #include <QWidget>
@@ -37,6 +38,8 @@ class ProductsTreeFilterModel;
 class ProductsFlatFilterModel;
 class ProductsScoreDelegate;
 struct Query;
+
+class InventoryMount;
 
 class ProductsView : public QWidget
 {
@@ -56,6 +59,9 @@ class ProductsView : public QWidget
     void toggle_view();
     void update_result_count();
     void refresh_completions();
+    void set_known_fields(const QStringList& field_names);
+    void complete_from_inventories(const QList<InventoryMount*>& inventories, const QStringList& field_names,
+                                   const QMap<QString, QStringList>& field_values, const QStringList& product_names);
 
 public:
     ProductsView(QWidget* parent = nullptr);
