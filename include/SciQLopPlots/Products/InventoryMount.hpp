@@ -32,6 +32,7 @@
 
 class ProductsModel;
 class ProductsModelNode;
+enum class ProductsModelNodeType;
 
 //! Shows an inventory store below a node of the products model. It creates the nodes when they are asked for, and
 //! applies the inventory's changes to those that exist. Lives on the model's thread.
@@ -52,9 +53,12 @@ class InventoryMount : public QObject
     void _sync();
     void _sync_visibility_above(NodeId id);
     void _reconcile(ProductsModelNode* node);
+    QList<ProductsModelNode*> _follow_namesakes(ProductsModelNode* node, const QList<NodeId>& ids);
     void _reconcile_loaded_nodes(ProductsModelNode* node);
     ProductsModelNode* _find(NodeId id) const;
     ProductsModelNode* _make_node(NodeId id);
+    bool _is_mine(const ProductsModelNode* child) const;
+    ProductsModelNodeType _node_type(NodeId id) const;
     bool _is_archive(NodeId id) const;
     QVariant _archive_info(NodeId id, const QString& what) const;
 

@@ -222,6 +222,44 @@ def test_changes_keep_the_rest_of_the_tree(mounted):
     del tester
 
 
+def test_a_refresh_keeps_the_nodes_still_there(mounted):
+    """Plots hold their product's node, and views their open folders: a refreshed archive must not replace them."""
+    inventory, path = mounted
+    model = ProductsModel.instance()
+    tester = QAbstractItemModelTester(model, QAbstractItemModelTester.FailureReportingMode.Fatal)
+    inventory.attach("cda", _archive(products=("bx", "by", "bz")).finish())
+    _flush()
+    dataset = [*path, "cda", "ACE", "AC_H0"]
+    node = ProductsModel.node([*dataset, "by"])
+    assert node.metadata("UNITS") == "nT"
+    folder = QPersistentModelIndex(_index(dataset))
+    refreshed = _archive(products=("b0",))
+    refreshed.add(2, "by", PRODUCT, uid="AC_H0/by", UNITS="T")
+    refreshed.add(2, "bz", FOLDER)
+    inventory.attach("cda", refreshed.finish())
+    _flush()
+    assert folder.isValid() and _names(dataset) == ["b0", "by"]
+    assert node.path() == ["root", *dataset, "by"]
+    assert node.metadata("UNITS") == "T" and node.metadata("speasy_id") == "cda/AC_H0/by"
+    assert model.loaded_node_count(path) == 5
+    del tester
+
+
+def test_a_product_turned_folder_is_another_node(mounted):
+    inventory, path = mounted
+    a = Archive("cda")
+    a.add(a.root, "b", PRODUCT)
+    inventory.attach("cda", a.finish())
+    _flush()
+    assert ProductsModel.node([*path, "cda", "b"]).node_type() == ProductsModelNodeType.PARAMETER
+    a = Archive("cda")
+    a.add(a.add(a.root, "b"), "bx", PRODUCT)
+    inventory.attach("cda", a.finish())
+    _flush()
+    assert ProductsModel.node([*path, "cda", "b"]).node_type() == ProductsModelNodeType.FOLDER
+    assert _names([*path, "cda", "b"]) == ["bx"]
+
+
 def test_a_folder_appears_with_its_first_product(mounted):
     inventory, path = mounted
     model = ProductsModel.instance()
