@@ -109,6 +109,10 @@ public:
     void mount_inventory(const QStringList& path, const InventoryDbApi* inventory, const QString& provider,
                          const QMap<QString, QVariant>& archives);
 
+    //! What corpus_snapshot() tells of an inventory, mounted at \a path (its nodes' names, joined by spaces). Needs no
+    //! node nor the model: for any thread, as reading everything takes about a second. Python runs meanwhile.
+    static QHash<QString, QString> inventory_texts(const InventoryDbApi* inventory, const QString& path);
+
     //! Nodes created so far for the inventory mounted at \a path.
     qsizetype loaded_node_count(const QStringList& path) const;
 

@@ -289,6 +289,16 @@ void ProductsModel::mount_inventory(const QStringList& path, const InventoryDbAp
     new InventoryMount(this, host, inventory, provider, archives);
 }
 
+QHash<QString, QString> ProductsModel::inventory_texts(const InventoryDbApi* inventory, const QString& path)
+{
+    sqp::require_object(inventory, "inventory_texts: inventory");
+    const InventoryConnection connection(inventory, [] {});
+    QHash<QString, QString> texts;
+    for (const auto& [product, text] : product_texts(connection, path))
+        texts.insert(product, text);
+    return texts;
+}
+
 qsizetype ProductsModel::loaded_node_count(const QStringList& path) const
 {
     const auto* node = _resolve(path);

@@ -160,7 +160,9 @@ public:
     // Full unfiltered corpus, independent of the current query -- used by
     // SmartSearchController (Python) to (re)index a search method without
     // needing to walk ProductsModelNode itself.
-    QHash<QString, QString> corpus_snapshot() const;
+    //! Without \a with_inventories, only the nodes given to ProductsModel::add_node: a few, against an inventory's
+    //! hundred thousand, which ProductsModel::inventory_texts() reads from another thread.
+    QHash<QString, QString> corpus_snapshot(bool with_inventories = true) const;
 
     //! Results of the last query are still to come.
     bool searching() const
