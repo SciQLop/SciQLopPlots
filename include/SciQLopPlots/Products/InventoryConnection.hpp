@@ -60,6 +60,8 @@ public:
     void collect_metadata_keys(NodeId node, QSet<QByteArray>& keys) const;
     //! Products matching a query in the search bar's syntax. The first call builds the store's index (about 1 s).
     QList<Hit> search(const QString& query) const;
+    //! Raw BM25 score of the products holding a word of \a text; same index.
+    QList<std::pair<NodeId, double>> word_scores(const QString& text) const;
 };
 
 //! The connection itself, on one pinned version. The only code calling the C interface, with InventoryReader.

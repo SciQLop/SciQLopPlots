@@ -92,6 +92,8 @@ public:
      * Called from another thread it does not block: the removal runs later on the
      * model thread, so node() only stops finding it once that thread has processed
      * events. Python wrappers of the removed nodes become invalid.
+     *
+     * A node of a mounted inventory stays until it leaves the inventory: this asks for it with removal_requested().
      */
     Q_SLOT void remove_node(QStringList path);
 
@@ -101,17 +103,22 @@ public:
      * The store is read in place: a node is created when a view or node() asks for it. Later changes of the
      * inventory are applied on the model's thread. From Python, \a inventory is the store's `Inventory`.
      *
-     * \param provider the provider() of its products.
-     * \param archives what to show for each first-level key: {key: {"description": ..., "icon": ...}}.
+     * A product's provider() is the inventory's. A folder that both the inventory and add_node() know is one node.
      *
-     * Call it from the model's thread. remove_node(path) unmounts it.
+     * \param folders how to show some folders, by path from there: {"speasy//cda": {"description": ..., "icon": ...}}.
+     *
+     * Call it from the model's thread. remove_node(path) unmounts it; at the root ([]) it stays.
      */
-    void mount_inventory(const QStringList& path, const InventoryDbApi* inventory, const QString& provider,
-                         const QMap<QString, QVariant>& archives);
+    void mount_inventory(const QStringList& path, const InventoryDbApi* inventory,
+                         const QMap<QString, QVariant>& folders);
 
     //! What corpus_snapshot() tells of an inventory, mounted at \a path (its nodes' names, joined by spaces). Needs no
     //! node nor the model: for any thread, as reading everything takes about a second. Python runs meanwhile.
     static QHash<QString, QString> inventory_texts(const InventoryDbApi* inventory, const QString& path);
+
+    //! Raw BM25 score of an inventory's products holding a word of \a text, by the same paths. For any thread too.
+    static QHash<QString, double> inventory_word_scores(const InventoryDbApi* inventory, const QString& path,
+                                                        const QString& text);
 
     //! Nodes created so far for the inventory mounted at \a path.
     qsizetype loaded_node_count(const QStringList& path) const;
@@ -124,6 +131,10 @@ public:
 
     inline static QString mime_type() { return "application/x-product"; }
 
+#ifndef BINDINGS_H
+    ProductsModelNode* root() const { return m_rootNode; }
+#endif
+
     static ProductsModel* instance();
 
 #ifdef BINDINGS_H
@@ -133,4 +144,7 @@ signals:
     //! The content of a mounted inventory changed, maybe only where no node exists yet: rowsInserted and rowsRemoved
     //! tell about nodes.
     Q_SIGNAL void inventory_changed();
+    //! remove_node() was called on a node of a mounted inventory: whoever fills it can take it out there. \a path
+    //! starts below the root.
+    Q_SIGNAL void removal_requested(const QStringList& path);
 };

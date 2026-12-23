@@ -23,14 +23,14 @@
 #include "SciQLopPlots/Products/ProductsModel.hpp"
 #include <QSet>
 #include <QThread>
+#include <algorithm>
 
 InventoryMount::InventoryMount(ProductsModel* model, ProductsModelNode* host, const InventoryDbApi* api,
-                               const QString& provider, const QMap<QString, QVariant>& archives)
+                               const QMap<QString, QVariant>& folders)
         : QObject(model)
         , m_model(model)
         , m_host(host)
-        , m_provider(provider)
-        , m_archives(archives)
+        , m_folders(folders)
         , m_inventory(std::make_shared<InventoryConnection>(api, [this] { _queue_sync(); }))
         , m_search(new InventorySearch(m_inventory, this))
 {
@@ -97,7 +97,7 @@ void InventoryMount::_sync()
 void InventoryMount::search(const Query& query, bool every_candidate, QObject* receiver,
                             std::function<void(const InventorySearchResult&)> done)
 {
-    m_search->search({ query, m_host->path().join(' '), m_provider, every_candidate }, receiver, std::move(done));
+    m_search->search({ query, m_host->path().join(' '), every_candidate }, receiver, std::move(done));
 }
 
 void InventoryMount::list_fields(
@@ -154,14 +154,14 @@ ProductsModelNodeType InventoryMount::_node_type(NodeId id) const
 
 //! A refreshed archive comes back with new ids. Plots hold their product's node, and views their open folders, so the
 //! children of \a node that vanished but have a namesake among the new \a ids become that one. Returns them.
-QList<ProductsModelNode*> InventoryMount::_follow_namesakes(ProductsModelNode* node, const QList<NodeId>& ids)
+QList<QPointer<ProductsModelNode>> InventoryMount::_follow_namesakes(ProductsModelNode* node, const QList<NodeId>& ids)
 {
     const QSet<NodeId> wanted(ids.begin(), ids.end());
     QHash<QString, ProductsModelNode*> vanished;
     for (auto* child : node->loaded_children())
         if (_is_mine(child) && !wanted.contains(child->m_inventory_id))
             vanished.insert(child->name(), child);
-    QList<ProductsModelNode*> moved;
+    QList<QPointer<ProductsModelNode>> moved;
     if (vanished.isEmpty())
         return moved;
     for (const auto id : ids)
@@ -175,6 +175,7 @@ QList<ProductsModelNode*> InventoryMount::_follow_namesakes(ProductsModelNode* n
         m_nodes.remove(child->m_inventory_id);
         m_nodes.insert(id, child);
         child->m_inventory_id = id;
+        _describe(child);
         moved.append(child);
     }
     return moved;
@@ -185,16 +186,79 @@ bool InventoryMount::_is_mine(const ProductsModelNode* child) const
     return child->m_mount == this && child->m_inventory_id != InventoryConnection::root;
 }
 
+bool InventoryMount::_holds_nodes_of_others(const ProductsModelNode* node) const
+{
+    const auto& children = node->loaded_children();
+    return std::any_of(children.begin(), children.end(), [this](const ProductsModelNode* child)
+                       { return !_is_mine(child) || _holds_nodes_of_others(child); });
+}
+
+//! Others may add a folder before this inventory has one there. A path names one node, so theirs becomes that folder;
+//! a product is replaced, as when it is published again. Returns the folders taken over.
+QList<QPointer<ProductsModelNode>> InventoryMount::_take_over(ProductsModelNode* node, const QList<NodeId>& ids)
+{
+    QHash<QString, ProductsModelNode*> others;
+    for (auto* child : node->loaded_children())
+        if (child->m_mount == nullptr)
+            others.insert(child->name(), child);
+    QList<QPointer<ProductsModelNode>> taken;
+    if (others.isEmpty())
+        return taken;
+    for (const auto id : ids)
+    {
+        // take: two siblings may show one name, and only the first gets the node.
+        auto* child = m_nodes.contains(id) ? nullptr : others.take(inventory_rules::shown_name(*m_inventory, id));
+        if (child == nullptr)
+            continue;
+        if (child->node_type() == ProductsModelNodeType::FOLDER && _node_type(id) == ProductsModelNodeType::FOLDER)
+        {
+            const QMutexLocker lock(&content_mutex);
+            child->m_inventory_id = id;
+            child->m_mount = this;
+            m_nodes.insert(id, child);
+            taken.append(child);
+        }
+        else
+            m_model->_remove_child(node, node->child_row(child));
+    }
+    return taken;
+}
+
+//! The inventory has no such folder anymore, but others have nodes in it: it stays, as one of theirs.
+void InventoryMount::_leave_to_others(ProductsModelNode* folder)
+{
+    for (int row = folder->children_count() - 1; row >= 0; --row)
+    {
+        auto* child = folder->child(row);
+        if (_is_mine(child))
+            _drop(folder, child);
+    }
+    folder->metadata(); // read before the inventory is out of reach
+    const QMutexLocker lock(&content_mutex);
+    m_nodes.remove(folder->m_inventory_id);
+    folder->m_inventory_id = InventoryConnection::root;
+    folder->m_mount = nullptr;
+}
+
+void InventoryMount::_drop(ProductsModelNode* parent, ProductsModelNode* child)
+{
+    if (_holds_nodes_of_others(child))
+        _leave_to_others(child);
+    else
+        m_model->_remove_child(parent, parent->child_row(child));
+}
+
 //! Nodes added by others stay where they are: only this mount's children are compared.
 void InventoryMount::_reconcile(ProductsModelNode* node)
 {
     const auto ids = inventory_rules::visible_children(*m_inventory, node->m_inventory_id);
     const QSet<NodeId> wanted(ids.begin(), ids.end());
     const auto moved = _follow_namesakes(node, ids);
+    const auto taken = _take_over(node, ids);
 
     for (int row = node->children_count() - 1; row >= 0; --row)
         if (auto* child = node->child(row); _is_mine(child) && !wanted.contains(child->m_inventory_id))
-            m_model->_remove_child(node, row);
+            _drop(node, child);
 
     int row = 0;
     while (row < node->children_count() && !_is_mine(node->child(row)))
@@ -218,8 +282,29 @@ void InventoryMount::_reconcile(ProductsModelNode* node)
     }
     insert_missing();
 
-    for (auto* child : moved)
-        _reconcile_loaded_nodes(child);
+    // Slots told about the rows above may have removed some.
+    for (const auto& child : moved)
+        if (child)
+            _reconcile_loaded_nodes(child);
+    for (const auto& child : taken)
+        if (child)
+            _reconcile(child);
+}
+
+void InventoryMount::child_replaced(ProductsModelNode* parent)
+{
+    if (m_syncing) // by a slot, in the middle of a reconciliation: once it ends
+    {
+        QMetaObject::invokeMethod(
+            this, [this, parent = QPointer(parent)] { if (parent) child_replaced(parent); }, Qt::QueuedConnection);
+        return;
+    }
+    if (!m_inventory || (!_is_mine(parent) && parent != m_host))
+        return;
+    m_syncing = true;
+    _reconcile(parent);
+    m_syncing = false;
+    apply_changes();
 }
 
 ProductsModelNode* InventoryMount::_find(NodeId id) const
@@ -227,23 +312,31 @@ ProductsModelNode* InventoryMount::_find(NodeId id) const
     return id == InventoryConnection::root ? m_host.data() : m_nodes.value(id);
 }
 
-bool InventoryMount::_is_archive(NodeId id) const
+QVariant InventoryMount::_folder_info(NodeId id, const QString& what) const
 {
-    return m_inventory->parent(id) == InventoryConnection::root;
+    if (m_folders.isEmpty())
+        return {};
+    QStringList path;
+    for (; id != InventoryConnection::root; id = m_inventory->parent(id))
+        path.prepend(inventory_rules::shown_name(*m_inventory, id));
+    return m_folders.value(path.join("//")).toMap().value(what);
 }
 
-QVariant InventoryMount::_archive_info(NodeId id, const QString& what) const
+//! What a node shows without reading its content.
+void InventoryMount::_describe(ProductsModelNode* node) const
 {
-    return m_archives.value(m_inventory->text(id, INV_TEXT_KEY)).toMap().value(what);
+    if (node->node_type() != ProductsModelNodeType::PARAMETER)
+        return;
+    node->m_provider = inventory_rules::provider(*m_inventory, node->m_inventory_id);
+    node->m_display_name = inventory_rules::label(*m_inventory, node->m_inventory_id);
 }
 
 ProductsModelNode* InventoryMount::_make_node(NodeId id)
 {
-    const bool archive = _is_archive(id);
     const auto type = _node_type(id);
-    auto* node = new ProductsModelNode(this, id, inventory_rules::shown_name(*m_inventory, id),
-                                       type == ProductsModelNodeType::PARAMETER ? m_provider : QString {}, type,
-                                       archive ? _archive_info(id, "icon").toString() : QString {});
+    const auto icon = type == ProductsModelNodeType::FOLDER ? _folder_info(id, "icon").toString() : QString {};
+    auto* node = new ProductsModelNode(this, id, inventory_rules::shown_name(*m_inventory, id), {}, type, icon);
+    _describe(node);
     m_nodes.insert(id, node);
     return node;
 }
@@ -263,12 +356,8 @@ inventory_rules::Content InventoryMount::content(NodeId id, bool is_product) con
         return {};
     if (is_product)
         return inventory_rules::product_content(*m_inventory, id);
-    if (_is_archive(id))
-    {
-        const auto description = _archive_info(id, "description");
-        return description.isValid() ? inventory_rules::Content { { { "description", description } } }
-                                     : inventory_rules::Content {};
-    }
+    if (const auto description = _folder_info(id, "description"); description.isValid())
+        return { { { "description", description } } };
     return inventory_rules::folder_content(*m_inventory, id);
 }
 

@@ -5,6 +5,8 @@ applied when it copied Speasy's tree: labels are product paths, saved in templat
 """
 import gc
 import math
+import subprocess
+import sys
 import threading
 import uuid
 
@@ -55,7 +57,7 @@ def mounted(qtbot):
     """(inventory, mount path); unmounted at the end: the model is one per process."""
     inventory, name = store.Inventory(), f"speasy_{uuid.uuid4().hex[:8]}"
     model = ProductsModel.instance()
-    model.mount_inventory([name], inventory, "Speasy",
+    model.mount_inventory([name], inventory,
                           {"cda": {"description": "NASA CDAWeb", "icon": "nasa_test"}})
     yield inventory, [name]
     model.remove_node([name])
@@ -83,7 +85,7 @@ def test_the_tree_follows_the_inventory(mounted):
     assert _names([*path, "cda", "ACE", "AC_H0"]) == ["bx", "by"]
     node = ProductsModel.node([*path, "cda", "ACE", "AC_H0", "bx"])
     assert node.path() == ["root", *path, "cda", "ACE", "AC_H0", "bx"]
-    assert node.node_type() == ProductsModelNodeType.PARAMETER and node.provider() == "Speasy"
+    assert node.node_type() == ProductsModelNodeType.PARAMETER and node.provider() == "cda"
     assert ProductsModel.node([*path, "cda", "nope"]) is None
 
 
@@ -382,5 +384,278 @@ def test_removing_the_mount_point_closes_the_connection(mounted):
 @pytest.mark.parametrize("wrong", [None, object(), 3])
 def test_only_an_inventory_can_be_mounted(qtbot, wrong):
     with pytest.raises(TypeError):
-        ProductsModel.instance().mount_inventory(["x"], wrong, "Speasy", {})
+        ProductsModel.instance().mount_inventory(["x"], wrong, {})
     assert ProductsModel.node(["x"]) is None
+
+
+def _own(kind=PRODUCT, provider="mine", **meta):
+    """A product published by itself: no archive, no uid."""
+    s = store.NativeStore()
+    s.add(None, "", "", kind, provider, "", meta)
+    s.finish()
+    return s
+
+
+def test_a_product_without_uid_says_everything_itself(mounted):
+    """Virtual products, scenes...: what is computed for an archive's product would be wrong for them."""
+    inventory, path = mounted
+    declared = {"stable_id": "a//b", "components": ["x", "y", "z"], "description": "d"}
+    inventory.add(["a", "b"], _own("VirtualProduct", _parameter_type="Multicomponents", _display_name="B!", **declared))
+    inventory.add(["a", "c"], _own())
+    node, bare = ProductsModel.node([*path, "a", "b"]), ProductsModel.node([*path, "a", "c"])
+    assert node.metadata() == declared and bare.metadata() == {}
+    assert node.parameter_type() == ParameterType.Multicomponents and bare.parameter_type() == ParameterType.Scalar
+    assert (node.name(), node.display_name(), bare.display_name()) == ("b", "B!", "c")
+    assert node.provider() == "mine"
+
+
+def test_publishing_again_updates_the_node(mounted):
+    inventory, path = mounted
+    inventory.add(["vp"], _own(provider="first", _display_name="one"))
+    node = ProductsModel.node([*path, "vp"])
+    inventory.add(["vp"], _own(provider="second", _display_name="two", units="nT"))
+    assert ProductsModel.node([*path, "vp"]) is node
+    assert (node.provider(), node.display_name(), node.metadata()) == ("second", "two", {"units": "nT"})
+
+
+def test_an_archive_reads_the_same_wherever_it_sits(qtbot, mounted):
+    """An inventory inside another one: the rules follow the archive, not the depth."""
+    outer, path = mounted
+    inner = store.Inventory()
+    outer.attach("speasy", inner)
+    a = Archive("amda")
+    a.store.set_meta(a.root, "name", "not a label")
+    a.store.set_meta(a.root, "desc", "not an instrument")
+    m = a.add(a.root, "m", desc="Mission")
+    a.add(m, "p", PRODUCT)
+    inner.attach("amda", a.finish())
+    node = ProductsModel.node([*path, "speasy", "amda", "m", "p"])
+    assert node.path() == ["root", *path, "speasy", "amda", "m", "p"]
+    assert node.metadata()["instrument_description"] == "Mission"
+    assert node.provider() == "amda" and node.metadata()["speasy_id"] == "amda/p"
+    inner.detach("amda")
+    _flush()
+    assert _names(path) == []
+
+
+def test_folders_are_described_by_path(qtbot):
+    inventory, name = store.Inventory(), f"described_{uuid.uuid4().hex[:8]}"
+    inner = store.Inventory()
+    inventory.attach("speasy", inner)
+    inner.attach("cda", _archive().finish())
+    ProductsModel.instance().mount_inventory([name], inventory, {"speasy": {"description": "all"},
+                                                                 "speasy//cda": {"description": "NASA CDAWeb"}})
+    try:
+        for path, expected in ((["speasy"], "all"), (["speasy", "cda"], "NASA CDAWeb"),
+                               (["speasy", "cda", "ACE"], "Advanced Composition Explorer")):
+            assert ProductsModel.node([name, *path]).metadata("description") == expected
+    finally:
+        ProductsModel.instance().remove_node([name])
+
+
+def _plugin_product(name="theirs"):
+    return ProductsModelNode(name, "plugin", {}, ProductsModelNodeType.PARAMETER, ParameterType.Scalar)
+
+
+@pytest.mark.parametrize("plugin_first", [True, False])
+def test_a_folder_known_to_both_is_one_node(mounted, plugin_first):
+    inventory, path = mounted
+    model = ProductsModel.instance()
+    tester = QAbstractItemModelTester(model, QAbstractItemModelTester.FailureReportingMode.Fatal)
+    steps = [lambda: model.add_node([*path, "My", "deep"], _plugin_product()),
+             lambda: inventory.add(["My", "deep", "ours"], _own())]
+    for step in steps if plugin_first else reversed(steps):
+        step()
+        _flush()
+    assert _names(path) == ["My"]
+    assert sorted(_names([*path, "My", "deep"])) == ["ours", "theirs"]
+    inventory.remove(["My", "deep", "ours"])
+    _flush()
+    assert _names([*path, "My", "deep"]) == ["theirs"]
+    inventory.add(["My", "deep", "again"], _own())
+    assert sorted(_names([*path, "My", "deep"])) == ["again", "theirs"]
+    model.remove_node([*path, "My", "deep", "theirs"])
+    inventory.remove(["My", "deep", "again"])
+    _flush()
+    del tester
+
+
+def test_a_plugin_replacing_an_inventory_folder_keeps_its_products(mounted):
+    inventory, path = mounted
+    inventory.add(["My", "ours"], _own())
+    _flush()
+    folder = ProductsModelNode("My")
+    folder.add_child(_plugin_product())
+    ProductsModel.instance().add_node(path, folder)
+    _flush()
+    assert _names(path) == ["My"] and sorted(_names([*path, "My"])) == ["ours", "theirs"]
+
+
+def test_removing_an_inventory_s_node_asks_its_owner(mounted):
+    """Its row would come back with the next change if the model alone dropped it."""
+    inventory, path = mounted
+    model, asked = ProductsModel.instance(), []
+    inventory.add(["My", "ours"], _own())
+    model.add_node([*path, "My"], _plugin_product())
+    model.removal_requested.connect(asked.append)
+    try:
+        model.remove_node(["root", *path, "My", "ours"])
+        assert asked == [[*path, "My", "ours"]] and "ours" in _names([*path, "My"])
+        model.removal_requested.connect(lambda requested: inventory.remove(["My", "ours"]))
+        model.remove_node([*path, "My", "ours"])
+        assert _names([*path, "My"]) == ["theirs"]
+        inventory.add(["My", "ours"], _own())
+        assert len(_names([*path, "My"])) == 2
+        model.remove_node([*path, "My"])
+        assert ProductsModel.node([*path, "My"]) is None
+    finally:
+        model.removal_requested.disconnect()
+
+
+@pytest.mark.parametrize("theirs_is_folder", [True, False])
+@pytest.mark.parametrize("archive_first", [True, False])
+def test_siblings_with_one_name_next_to_a_plugin_s_node(qtbot, theirs_is_folder, archive_first):
+    """An archive goes by its key, its neighbour by its name: the store shows the second one by its key."""
+    archive = Archive("same")
+    archive.store.set_meta(archive.root, "name", "a label")
+    archive.add(archive.root, "p", PRODUCT)
+    neighbour = store.NativeStore()
+    neighbour.add(None, "", "same", PRODUCT, "mine", "", {})
+    neighbour.finish()
+    inventory, path = store.Inventory(), [f"twins_{uuid.uuid4().hex[:8]}"]
+    steps = [lambda: inventory.attach("same", archive.finish()), lambda: inventory.add(["k"], neighbour)]
+    for step in steps if archive_first else reversed(steps):
+        step()
+    theirs = ProductsModelNode("same") if theirs_is_folder else _plugin_product("same")
+    ProductsModel.instance().add_node(path, theirs)
+    ProductsModel.instance().mount_inventory(path, inventory, {})
+    _flush()
+    try:
+        assert sorted(_names(path)) == ["k", "same"]
+    finally:
+        ProductsModel.instance().remove_node(path)
+
+
+def test_a_slot_changing_the_inventory_while_a_folder_is_replaced(mounted):
+    """node() applies the pending changes: not in the middle of a reconciliation."""
+    inventory, path = mounted
+    model, busy = ProductsModel.instance(), []
+    for i in range(20):
+        inventory.add(["My", f"p{i}"], _own())
+    _flush()
+
+    def change(*_):
+        if len(busy) < 30:
+            busy.append(1)
+            inventory.remove(["My", f"p{len(busy) % 20}"])
+            inventory.add(["My", f"n{len(busy)}"], _own())
+            ProductsModel.node([*path, "My", "p3"])
+
+    model.rowsInserted.connect(change)
+    try:
+        model.add_node(path, ProductsModelNode("My"))
+    finally:
+        model.rowsInserted.disconnect(change)
+    _flush()
+    names = _names([*path, "My"])
+    assert len(names) == len(set(names)) and "n1" in names and "p1" not in names
+
+
+def test_nodes_are_read_while_others_take_and_leave_their_folder():
+    """No crash nor deadlock. In its own process: a crash must not take the suite along."""
+    code = """
+import threading, time
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from SciQLopPlots import ParameterType, ProductsModel, ProductsModelNode, ProductsModelNodeType
+from speasy_inventory_store import Inventory, NativeStore
+
+def product(name, provider):
+    s = NativeStore(); s.add(None, "", name, "VirtualProduct", provider, "", {"_display_name": provider}); s.finish()
+    return s
+
+model, inventory = ProductsModel.instance(), Inventory()
+model.mount_inventory(["m"], inventory, {})
+model.add_node(["m", "My"], ProductsModelNode("theirs", "plugin", {}, ProductsModelNodeType.PARAMETER,
+                                               ParameterType.Scalar))
+inventory.add(["vp"], product("vp", "p" * 40))
+folder, vp, stop, seen = ProductsModel.node(["m", "My"]), ProductsModel.node(["m", "vp"]), threading.Event(), set()
+
+def read():
+    while not stop.is_set():
+        folder.metadata(); folder.tooltip()
+        seen.add(vp.provider()); seen.add(vp.display_name())
+
+def change():
+    i = 0
+    while not stop.is_set():
+        i += 1
+        inventory.add(["My", "ours"], product("ours", "x"))
+        inventory.add(["vp"], product("vp", "pq"[i % 2] * 40))
+        time.sleep(0.0002)
+        inventory.remove(["My", "ours"])
+
+# The event loop applies the changes, without the GIL.
+threads = [threading.Thread(target=t) for t in (read, read, change)]
+[t.start() for t in threads]
+end = time.monotonic() + 1
+while time.monotonic() < end:
+    app.processEvents()
+stop.set(); [t.join() for t in threads]
+assert seen <= {"p" * 40, "q" * 40}, seen
+print("fine")
+"""
+    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "fine" in done.stdout, done.stderr[-2000:]
+
+
+def test_a_product_published_by_the_inventory_replaces_a_plugin_s(mounted):
+    inventory, path = mounted
+    ProductsModel.instance().add_node(path, _plugin_product("x"))
+    inventory.add(["x"], _own(provider="ours"))
+    assert ProductsModel.node([*path, "x"]).provider() == "ours" and _names(path) == ["x"]
+
+
+def test_mounted_at_the_root():
+    """In its own process: nothing unmounts the root."""
+    code = """
+from PySide6.QtTest import QAbstractItemModelTester
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from SciQLopPlots import (ParameterType, ProductsFlatFilterModel, ProductsModel, ProductsModelNode,
+                          ProductsModelNodeType, ProductsTreeFilterModel, QueryParser)
+from speasy_inventory_store import Inventory, NativeStore
+
+def product(name):
+    s = NativeStore(); s.add(None, "", name, "VirtualProduct", "mine", "", {"description": name}); s.finish()
+    return s
+
+model, inventory = ProductsModel.instance(), Inventory()
+tester = QAbstractItemModelTester(model, QAbstractItemModelTester.FailureReportingMode.Fatal)
+model.mount_inventory([], inventory, {})
+flat, tree = ProductsFlatFilterModel(model), ProductsTreeFilterModel()
+tree.setSourceModel(model)
+inventory.add(["Scenes", "field"], product("field"))
+assert model.rowCount() == 0
+early = ProductsFlatFilterModel(model)
+early.set_query(QueryParser.parse("field"))
+assert early.searching(), "a search before the first row must wait for the inventory"
+model.add_node(["Scenes"], ProductsModelNode("field two", "plugin", {}, ProductsModelNodeType.PARAMETER,
+                                             ParameterType.Scalar))
+for m in (flat, tree):
+    m.set_query(QueryParser.parse("field"))
+import time
+end = time.monotonic() + 10
+while time.monotonic() < end and (flat.rowCount() < 2 or tree.rowCount() < 1):
+    app.processEvents(); time.sleep(0.01)
+assert flat.rowCount() == 2, flat.rowCount()
+assert tree.rowCount() == 1 and tree.rowCount(tree.index(0, 0)) == 2
+assert ProductsModel.node(["Scenes", "field"]).path() == ["root", "Scenes", "field"]
+for i in range(6000):
+    inventory.add([f"p{i % 3}"], product("p"))
+app.processEvents()
+assert sorted(n.name() for n in ProductsModel.node(["root"]).children_nodes()) == ["Scenes", "p0", "p1", "p2"]
+print("fine")
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "fine" in done.stdout, done.stderr

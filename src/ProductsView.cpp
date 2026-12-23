@@ -194,9 +194,6 @@ void ProductsView::refresh_completions()
                 field_values[key].append(text);
         }
     }
-    for (const auto* inventory : products.inventories)
-        providers.insert(inventory->provider());
-
     field_values["provider"] = providers.values();
     for (const auto& key : metadata_keys)
         field_names.append(key);
@@ -230,7 +227,7 @@ void ProductsView::complete_from_inventories(const QList<InventoryMount*>& inven
         QList<std::pair<QPointer<InventoryMount>, std::shared_ptr<const InventoryProducts>>> inventories;
     };
     const auto known = std::make_shared<Known>(Known { field_names, {} });
-    const auto values = [known, built_in = QStringList { "provider", "type", "after", "before" }](const QString& field)
+    const auto values = [known, built_in = QStringList { "type", "after", "before" }](const QString& field)
     {
         QStringList found;
         if (!built_in.contains(field))

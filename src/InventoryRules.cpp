@@ -34,6 +34,8 @@ const QStringList HIDDEN_KINDS { "CatalogIndex", "TimetableIndex", "ComponentInd
                                  "ArgumentIndex" };
 //! Time series of positions, which carry no description of their components.
 const QStringList TRAJECTORY_PROVIDERS { "ssc", "UiowaEphTool", "cdpp3dview" };
+const char* const PARAMETER_TYPE = "_parameter_type";
+const char* const DISPLAY_NAME = "_display_name";
 //! 3x3 matrices, read for frame rotations: nothing to plot.
 const QString TRANSFORMS = "cdpp3dview/Transforms/";
 
@@ -42,24 +44,26 @@ QString speasy_id(const InventoryReader& inventory, NodeId node)
     return inventory.text(node, INV_TEXT_PROVIDER) + '/' + inventory.text(node, INV_TEXT_UID);
 }
 
+//! A product of an archive has an id there; what others publish is only what its metadata tells.
+bool is_of_an_archive(const InventoryReader& inventory, NodeId node)
+{
+    return !inventory.text(node, INV_TEXT_UID).isEmpty();
+}
+
 QString description(const InventoryReader& inventory, NodeId node)
 {
     const auto text = inventory.metadata(node, "desc").toString();
     return text.isEmpty() ? inventory.metadata(node, "description").toString() : text;
 }
 
-//! Descriptions of the folders above \a node, top first. The archive itself is left out.
+//! Descriptions of the folders above \a node, top first, up to its archive, left out.
 QString instrument_description(const InventoryReader& inventory, NodeId node)
 {
     QStringList descriptions;
-    for (auto folder = inventory.parent(node); folder != InventoryReader::root;)
-    {
-        const auto above = inventory.parent(folder);
-        if (above != InventoryReader::root)
-            if (const auto text = description(inventory, folder); !text.isEmpty())
-                descriptions.prepend(text);
-        folder = above;
-    }
+    for (auto folder = inventory.parent(node);
+         folder != InventoryReader::root && !is_archive(inventory, folder); folder = inventory.parent(folder))
+        if (const auto text = description(inventory, folder); !text.isEmpty())
+            descriptions.prepend(text);
     QString joined;
     for (const auto& text : std::as_const(descriptions))
         joined = (joined + ' ' + text).trimmed();
@@ -133,8 +137,11 @@ QStringList components(const InventoryReader& inventory, NodeId node, const QStr
     return itself;
 }
 
+//! The type the product declares, else what its display type and components tell.
 ParameterType parameter_type(const Lookup& metadata, qsizetype component_count)
 {
+    if (const auto declared = metadata(PARAMETER_TYPE).toString().toStdString(); !declared.empty())
+        return magic_enum::enum_cast<ParameterType>(declared).value_or(ParameterType::NotAParameter);
     auto display = metadata("display_type");
     if (!display.isValid())
         display = metadata("DISPLAY_TYPE");
@@ -151,6 +158,12 @@ namespace inventory_rules
 bool is_product(const InventoryReader& inventory, NodeId node)
 {
     return PRODUCT_KINDS.contains(inventory.text(node, INV_TEXT_KIND));
+}
+
+bool is_archive(const InventoryReader& inventory, NodeId node)
+{
+    const auto provider = inventory.text(node, INV_TEXT_PROVIDER);
+    return !provider.isEmpty() && inventory.text(node, INV_TEXT_UID) == provider && !is_product(inventory, node);
 }
 
 bool is_visible(const InventoryReader& inventory, NodeId node)
@@ -174,8 +187,17 @@ QList<NodeId> visible_children(const InventoryReader& inventory, NodeId node)
 
 QString shown_name(const InventoryReader& inventory, NodeId node)
 {
-    return inventory.text(node,
-                          inventory.parent(node) == InventoryReader::root ? INV_TEXT_KEY : INV_TEXT_DISPLAY);
+    return inventory.text(node, is_archive(inventory, node) ? INV_TEXT_KEY : INV_TEXT_DISPLAY);
+}
+
+QString label(const InventoryReader& inventory, NodeId node)
+{
+    return inventory.metadata(node, DISPLAY_NAME).toString();
+}
+
+QString provider(const InventoryReader& inventory, NodeId node)
+{
+    return inventory.text(node, INV_TEXT_PROVIDER);
 }
 
 void for_each_product(const InventoryReader& inventory, NodeId folder,
@@ -198,9 +220,15 @@ Content product_content(const InventoryReader& inventory, NodeId node)
 {
     Content content { inventory.metadata(node) };
     auto& metadata = content.metadata;
+    const Lookup lookup = [&metadata](const char* key) { return metadata.value(QLatin1String(key)); };
+    if (!is_of_an_archive(inventory, node))
+    {
+        content.type = parameter_type(lookup, metadata.value("components").toStringList().size());
+        metadata.removeIf([](const auto& item) { return item.key().startsWith('_'); });
+        return content;
+    }
     metadata.removeIf([](const auto& item) { return item.key().startsWith('_'); });
     const auto provider = inventory.text(node, INV_TEXT_PROVIDER);
-    const Lookup lookup = [&metadata](const char* key) { return metadata.value(QLatin1String(key)); };
     const auto names = components(inventory, node, provider, lookup);
     content.type = parameter_type(lookup, names.size());
     metadata["uid"] = inventory.text(node, INV_TEXT_UID);
@@ -221,12 +249,21 @@ const QStringList& computed_fields()
 QString field_value(const InventoryReader& inventory, NodeId node, const QString& field)
 {
     const Lookup lookup = [&](const char* key) { return inventory.metadata(node, key); };
-    const auto names = [&] { return components(inventory, node, inventory.text(node, INV_TEXT_PROVIDER), lookup); };
+    const bool of_an_archive = is_of_an_archive(inventory, node);
+    const auto names = [&]
+    {
+        return of_an_archive ? components(inventory, node, provider(inventory, node), lookup)
+                             : lookup("components").toStringList();
+    };
+    if (field == QLatin1String("provider"))
+        return provider(inventory, node);
     if (field == QLatin1String("type"))
     {
         const auto name = magic_enum::enum_name(parameter_type(lookup, names().size()));
         return QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size()));
     }
+    if (!of_an_archive)
+        return inventory.metadata(node, field.toUtf8()).toString();
     if (field == QLatin1String("components"))
         return QVariant(names()).toString();
     if (field == QLatin1String("uid"))
