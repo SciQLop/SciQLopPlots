@@ -29,7 +29,7 @@ namespace
 {
 using namespace inventory_rules;
 
-const QStringList PRODUCT_KINDS { "ParameterIndex", "TemplatedParameterIndex" };
+const QStringList PRODUCT_KINDS { "ParameterIndex", "TemplatedParameterIndex", "VirtualProduct" };
 const QStringList HIDDEN_KINDS { "CatalogIndex", "TimetableIndex", "ComponentIndex", "ArgumentListIndex",
                                  "ArgumentIndex" };
 //! Time series of positions, which carry no description of their components.

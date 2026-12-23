@@ -222,6 +222,18 @@ def test_changes_keep_the_rest_of_the_tree(mounted):
     del tester
 
 
+@pytest.mark.parametrize("kind", ["ParameterIndex", "TemplatedParameterIndex", "VirtualProduct"])
+def test_every_kind_of_product_shows(mounted, kind):
+    """The kinds the store searches in: speasy_inventory_store's LEAF_KINDS."""
+    inventory, path = mounted
+    a = Archive("virtual")
+    a.add(a.add(a.root, "plasma"), "beta", kind, uid="plasma/beta")
+    inventory.attach("virtual", a.finish())
+    node = ProductsModel.node([*path, "virtual", "plasma", "beta"])
+    assert node.node_type() == ProductsModelNodeType.PARAMETER
+    assert node.metadata("speasy_id") == "virtual/plasma/beta"
+
+
 def test_what_was_just_published_is_found(mounted):
     """As after add_node: a script publishes a product, then plots it, without a turn of the event loop."""
     inventory, path = mounted
