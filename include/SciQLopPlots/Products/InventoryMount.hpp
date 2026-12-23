@@ -42,8 +42,7 @@ class InventoryMount : public QObject
 
     ProductsModel* m_model;
     QPointer<ProductsModelNode> m_host;
-    QString m_provider;
-    QMap<QString, QVariant> m_archives; //!< per archive key: "description", "icon"
+    QMap<QString, QVariant> m_folders; //!< per folder path: "description", "icon"
     QHash<NodeId, ProductsModelNode*> m_nodes;
     std::atomic<bool> m_sync_queued { false };
     bool m_syncing = false;
@@ -54,19 +53,23 @@ class InventoryMount : public QObject
     void _sync();
     void _sync_visibility_above(NodeId id);
     void _reconcile(ProductsModelNode* node);
-    QList<ProductsModelNode*> _follow_namesakes(ProductsModelNode* node, const QList<NodeId>& ids);
+    QList<QPointer<ProductsModelNode>> _follow_namesakes(ProductsModelNode* node, const QList<NodeId>& ids);
     void _reconcile_loaded_nodes(ProductsModelNode* node);
     ProductsModelNode* _find(NodeId id) const;
     ProductsModelNode* _make_node(NodeId id);
+    void _describe(ProductsModelNode* node) const;
     bool _is_mine(const ProductsModelNode* child) const;
+    bool _holds_nodes_of_others(const ProductsModelNode* node) const;
+    QList<QPointer<ProductsModelNode>> _take_over(ProductsModelNode* node, const QList<NodeId>& ids);
+    void _leave_to_others(ProductsModelNode* folder);
+    void _drop(ProductsModelNode* parent, ProductsModelNode* child);
     ProductsModelNodeType _node_type(NodeId id) const;
-    bool _is_archive(NodeId id) const;
-    QVariant _archive_info(NodeId id, const QString& what) const;
+    QVariant _folder_info(NodeId id, const QString& what) const;
 
 public:
-    //! Throws when the inventory can't be read. \a archives describes the first level: {key: {"description", "icon"}}.
-    InventoryMount(ProductsModel* model, ProductsModelNode* host, const InventoryDbApi* api, const QString& provider,
-                   const QMap<QString, QVariant>& archives);
+    //! Throws when the inventory can't be read. \a folders dresses some of them: {"a//b": {"description", "icon"}}.
+    InventoryMount(ProductsModel* model, ProductsModelNode* host, const InventoryDbApi* api,
+                   const QMap<QString, QVariant>& folders);
     ~InventoryMount() override;
 
     //! Shows the inventory's latest changes now rather than at the next turn of the event loop. Does nothing on
@@ -78,12 +81,14 @@ public:
     inventory_rules::Content content(NodeId id, bool is_product) const;
     void node_destroyed(NodeId id);
 
+    //! Someone replaced a child of \a parent, one of this mount's folders, by a node of theirs.
+    void child_replaced(ProductsModelNode* parent);
+
     qsizetype node_count() const { return m_nodes.size(); }
 
     //! For the GUI thread. Not once the host is gone.
     const InventoryReader& inventory() const { return *m_inventory; }
     ProductsModelNode* host() const;
-    const QString& provider() const { return m_provider; }
 
     //! \a done runs later on the GUI thread, or never: when \a receiver died, or asked for something else first.
     void search(const Query& query, bool every_candidate, QObject* receiver,

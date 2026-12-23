@@ -298,3 +298,20 @@ QList<InventoryReader::Hit> InventoryReader::search(const QString& query) const
         &hits));
     return hits;
 }
+
+QList<std::pair<InventoryReader::NodeId, double>> InventoryReader::word_scores(const QString& text) const
+{
+    QList<std::pair<NodeId, double>> scored;
+    const auto utf8 = text.toUtf8();
+    _check(m_api.bm25(
+        m_connection, m_version, utf8.constData(), static_cast<size_t>(utf8.size()),
+        [](void* ctx, const uint64_t* nodes, const double* scores, uint32_t count)
+        {
+            auto& scored = *static_cast<QList<std::pair<NodeId, double>>*>(ctx);
+            scored.reserve(scored.size() + count);
+            for (uint32_t i = 0; i < count; ++i)
+                scored.append({ nodes[i], scores[i] });
+        },
+        &scored));
+    return scored;
+}

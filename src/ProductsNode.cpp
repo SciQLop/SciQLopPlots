@@ -73,8 +73,8 @@ ProductsModelNode::ProductsModelNode(InventoryMount* mount, quint64 inventory_id
 
 ProductsModelNode::~ProductsModelNode()
 {
-    if (m_mount)
-        m_mount->node_destroyed(m_inventory_id);
+    if (auto* mount = m_mount.load())
+        mount->node_destroyed(m_inventory_id);
 }
 
 void ProductsModelNode::_load_children()
@@ -82,18 +82,45 @@ void ProductsModelNode::_load_children()
     if (m_children_loaded || m_mount == nullptr || QThread::currentThread() != thread())
         return;
     m_children_loaded = true;
-    _insert_children(0, m_mount->make_children(m_inventory_id));
+    _insert_children(0, m_mount.load()->make_children(m_inventory_id));
+}
+
+std::unique_lock<QMutex> ProductsModelNode::_lock() const
+{
+    while (auto* mount = m_mount.load())
+    {
+        std::unique_lock lock(mount->content_mutex);
+        if (m_mount.load() == mount)
+            return lock;
+    }
+    return {};
+}
+
+QString ProductsModelNode::display_name() const
+{
+    const auto lock = _lock();
+    return m_display_name.isEmpty() ? objectName() : m_display_name;
+}
+
+void ProductsModelNode::set_display_name(const QString& display_name)
+{
+    const auto lock = _lock();
+    m_display_name = display_name;
+}
+
+QString ProductsModelNode::provider() const
+{
+    const auto lock = _lock();
+    return m_provider;
 }
 
 template <typename T>
 T ProductsModelNode::_content(const T& member) const
 {
-    if (m_mount == nullptr)
-        return member;
-    const QMutexLocker lock(&m_mount->content_mutex);
-    if (!m_content_loaded)
+    const auto lock = _lock();
+    if (lock && !m_content_loaded)
     {
-        const auto content = m_mount->content(m_inventory_id, m_node_type == ProductsModelNodeType::PARAMETER);
+        const auto content = m_mount.load()->content(m_inventory_id, m_node_type == ProductsModelNodeType::PARAMETER);
         _set_content(content.metadata, content.type);
         m_content_loaded = true;
     }

@@ -52,8 +52,9 @@ void ProductsModel::node_data_changed(ProductsModelNode* node, const QList<int>&
             Qt::QueuedConnection);
         return;
     }
-    const auto index = make_index(node);
-    Q_EMIT dataChanged(index, index, roles);
+    // The root has no index: it shows nothing.
+    if (const auto index = make_index(node); index.isValid())
+        Q_EMIT dataChanged(index, index, roles);
 }
 
 void ProductsModel::_remove_child(ProductsModelNode* parent, int row)
@@ -69,7 +70,9 @@ void ProductsModel::_insert_node(ProductsModelNode* node, ProductsModelNode* par
     // Re-publishing a same-named product replaces the old node. The removal
     // must be announced (begin/endRemoveRows) — a silent swap leaves views and
     // proxies believing one more row exists than the node holds.
-    if (auto* existing = parent->child(node->name()); existing)
+    auto* existing = parent->child(node->name());
+    auto* mount = existing != nullptr && existing->mount() == parent->mount() ? parent->mount() : nullptr;
+    if (existing)
     {
         if (existing == node)
             return; // already in place — deleting it here would insert a dangling pointer
@@ -78,6 +81,8 @@ void ProductsModel::_insert_node(ProductsModelNode* node, ProductsModelNode* par
     beginInsertRows(make_index(parent), parent->children_count(), parent->children_count());
     parent->add_child(node);
     endInsertRows();
+    if (mount && node->node_type() == ProductsModelNodeType::FOLDER)
+        mount->child_replaced(parent);
 }
 
 void ProductsModel::_add_text_mime_data(QMimeData* mime_data, const QModelIndexList& indexes) const
@@ -278,7 +283,7 @@ ProductsModelNode* ProductsModel::_make_path(const QStringList& path)
 }
 
 void ProductsModel::mount_inventory(const QStringList& path, const InventoryDbApi* inventory,
-                                    const QString& provider, const QMap<QString, QVariant>& archives)
+                                    const QMap<QString, QVariant>& folders)
 {
     sqp::require_object(inventory, "mount_inventory: inventory");
     if (QThread::currentThread() != thread())
@@ -286,7 +291,7 @@ void ProductsModel::mount_inventory(const QStringList& path, const InventoryDbAp
     auto* host = _make_path(path);
     if (host->m_mount != nullptr)
         throw std::invalid_argument("mount_inventory: an inventory already shows at this path");
-    new InventoryMount(this, host, inventory, provider, archives);
+    new InventoryMount(this, host, inventory, folders);
 }
 
 QHash<QString, QString> ProductsModel::inventory_texts(const InventoryDbApi* inventory, const QString& path)
@@ -299,10 +304,17 @@ QHash<QString, QString> ProductsModel::inventory_texts(const InventoryDbApi* inv
     return texts;
 }
 
+QHash<QString, double> ProductsModel::inventory_word_scores(const InventoryDbApi* inventory, const QString& path,
+                                                           const QString& text)
+{
+    sqp::require_object(inventory, "inventory_word_scores: inventory");
+    return product_word_scores(InventoryConnection(inventory, [] {}), path, text);
+}
+
 qsizetype ProductsModel::loaded_node_count(const QStringList& path) const
 {
     const auto* node = _resolve(path);
-    return node != nullptr && node->m_mount != nullptr ? node->m_mount->node_count() : 0;
+    return node != nullptr && node->m_mount != nullptr ? node->mount()->node_count() : 0;
 }
 
 void ProductsModel::_insert_children(ProductsModelNode* parent, int row, const QList<ProductsModelNode*>& children)
@@ -331,8 +343,8 @@ ProductsModelNode* ProductsModel::_resolve(const QStringList& path) const
     for (const auto& name : without_root)
     {
         // What was just published must be found, as after add_node.
-        if (parent->m_mount != nullptr && parent == parent->m_mount->host())
-            parent->m_mount->apply_changes();
+        if (parent->m_mount != nullptr && parent == parent->mount()->host())
+            parent->mount()->apply_changes();
         auto node = parent->child(name);
         if (node == nullptr)
             return nullptr;
@@ -354,6 +366,16 @@ void ProductsModel::remove_node(QStringList path)
     auto* node = _resolve(path);
     if (node == nullptr || node == m_rootNode)
         return;
+    const auto of_an_inventory = [](const ProductsModelNode* n)
+    { return n->m_mount != nullptr && n != n->mount()->host(); };
+    if (of_an_inventory(node))
+    {
+        // Its row would come back with the next change: only who fills the inventory can remove it.
+        Q_EMIT removal_requested(node->path().mid(1));
+        node = _resolve(path);
+        if (node == nullptr || of_an_inventory(node))
+            return;
+    }
     auto* parent = node->parent_node();
     _remove_child(parent, parent->child_row(node));
 }

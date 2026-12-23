@@ -2408,7 +2408,7 @@ static void unlink_wrapper_when_destroyed(QObject* plot)
                 <parent index="1" action="add"/>
             </modify-argument>
         </modify-function>
-        <add-function signature="mount_inventory(QStringList@path@, PyObject@inventory@, QString@provider@, QMap&lt;QString,QVariant&gt;@archives@)" return-type="void">
+        <add-function signature="mount_inventory(QStringList@path@, PyObject@inventory@, QMap&lt;QString,QVariant&gt;@folders@)" return-type="void">
           <extra-includes>
               <include file-name="SciQLopPlots/Products/inventory_db.h" location="global"/>
           </extra-includes>
@@ -2426,7 +2426,7 @@ static void unlink_wrapper_when_destroyed(QObject* plot)
                   return nullptr;
               }
               try {
-                  %CPPSELF.mount_inventory(%1, api, %3, %4);
+                  %CPPSELF.mount_inventory(%1, api, %3);
                   Py_DECREF(capsule);
               } catch (const std::exception&amp; e) {
                   Py_DECREF(capsule);
@@ -2464,6 +2464,37 @@ static void unlink_wrapper_when_destroyed(QObject* plot)
                   return nullptr;
               }
               %PYARG_0 = %CONVERTTOPYTHON[QHash&lt;QString,QString&gt;](texts);
+          </inject-code>
+        </add-function>
+        <add-function signature="inventory_word_scores(PyObject@inventory@, QString@path@, QString@text@)" return-type="QHash&lt;QString,double&gt;" static="yes">
+          <inject-code class="target" position="beginning">
+              PyObject* capsule = PyObject_CallMethod(%PYARG_1, "__inventory_db_c_api__", nullptr);
+              if (capsule == nullptr) {
+                  PyErr_Clear();
+                  PyErr_SetString(PyExc_TypeError, "inventory_word_scores: inventory must be a speasy_inventory_store.Inventory");
+                  return nullptr;
+              }
+              const auto* api = static_cast&lt;const InventoryDbApi*&gt;(
+                  PyCapsule_GetPointer(capsule, INVENTORY_DB_CAPSULE_NAME));
+              if (api == nullptr) {
+                  Py_DECREF(capsule);
+                  return nullptr;
+              }
+              QHash&lt;QString, double&gt; scores;
+              std::string error;
+              Py_BEGIN_ALLOW_THREADS
+              try {
+                  scores = ProductsModel::inventory_word_scores(api, %2, %3);
+              } catch (const std::exception&amp; e) {
+                  error = e.what();
+              }
+              Py_END_ALLOW_THREADS
+              Py_DECREF(capsule);
+              if (!error.empty()) {
+                  PyErr_SetString(PyExc_RuntimeError, error.c_str());
+                  return nullptr;
+              }
+              %PYARG_0 = %CONVERTTOPYTHON[QHash&lt;QString,double&gt;](scores);
           </inject-code>
         </add-function>
         <modify-function signature="add_node(QStringList, ProductsModelNode*)">

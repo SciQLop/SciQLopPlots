@@ -24,8 +24,11 @@
 #include "SciQLopPlots/enums.hpp"
 #include <functional>
 
-//! How Speasy's inventory reads as a products tree: what is a product, what stays out, and the metadata computed for
-//! each product. Pure functions of an inventory version.
+//! How an inventory reads as a products tree: what is a product, what stays out, and the metadata computed for each
+//! product. Pure functions of an inventory version, whatever it is made of and wherever a node sits in it.
+//!
+//! A product without uid belongs to no archive: nothing is computed for it, its metadata tells everything. Two private
+//! keys say what metadata has no word for: "_parameter_type" (a ParameterType's name) and "_display_name" (its label).
 namespace inventory_rules
 {
 using NodeId = InventoryReader::NodeId;
@@ -38,11 +41,19 @@ struct Content
 
 bool is_product(const InventoryReader& inventory, NodeId node);
 
+//! The root of a provider's tree: its uid is its provider's name.
+bool is_archive(const InventoryReader& inventory, NodeId node);
+
 //! Products to plot, and folders with at least one of them somewhere below.
 bool is_visible(const InventoryReader& inventory, NodeId node);
 
-//! The first level goes by its key ("cda"), the rest by its display name.
+//! An archive goes by its key ("cda"), the rest by its display name.
 QString shown_name(const InventoryReader& inventory, NodeId node);
+
+//! What to show instead of its name; empty for most.
+QString label(const InventoryReader& inventory, NodeId node);
+
+QString provider(const InventoryReader& inventory, NodeId node);
 
 QList<NodeId> visible_children(const InventoryReader& inventory, NodeId node);
 

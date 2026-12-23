@@ -22,10 +22,13 @@
 #pragma once
 #include "SciQLopPlots/Debug.hpp"
 #include "SciQLopPlots/enums.hpp"
+#include <QMutex>
 #include <QIcon>
 #include <QMap>
 #include <QObject>
 #include <QVariant>
+#include <atomic>
+#include <mutex>
 
 class InventoryMount;
 class ProductsModel;
@@ -52,7 +55,8 @@ class ProductsModelNode : public QObject
     friend class ProductsModel;
 
     // A node of a mounted inventory: its children and its content are read on first use.
-    InventoryMount* m_mount = nullptr;
+    // Atomic: a mount can give a folder back while another thread reads it.
+    std::atomic<InventoryMount*> m_mount { nullptr };
     quint64 m_inventory_id = 0;
     bool m_children_loaded = true;
     mutable bool m_content_loaded = true;
@@ -65,6 +69,8 @@ class ProductsModelNode : public QObject
     //! A copy of one of the content's members. A mounted inventory changes them on the GUI thread, under a lock.
     template <typename T>
     T _content(const T& member) const;
+    //! Holds what a mounted inventory changes, for the time of a read or a write.
+    std::unique_lock<QMutex> _lock() const;
     void _set_content(const QMap<QString, QVariant>& metadata, ParameterType parameter_type) const;
     void _insert_children(int row, const QList<ProductsModelNode*>& children);
 
@@ -183,16 +189,13 @@ public:
 
     /// Label shown in the products tree and used as the plot label. Falls back
     /// to `name()` when unset, so a node that never sets one is unchanged.
-    inline QString display_name() const noexcept
-    {
-        return m_display_name.isEmpty() ? objectName() : m_display_name;
-    }
+    QString display_name() const;
 
-    inline void set_display_name(const QString& display_name) { m_display_name = display_name; }
+    void set_display_name(const QString& display_name);
 
     QString raw_text() const;
 
     ParameterType parameter_type() const;
 
-    inline const QString& provider() const noexcept { return m_provider; }
+    QString provider() const;
 };

@@ -45,7 +45,6 @@ struct InventorySearchRequest
 {
     Query query;
     QString path; //!< where the inventory shows, joined by ' '
-    QString provider; //!< what "provider:" compares with
     //! Also gives the products passing the filters whose text doesn't match, with a zero score, and every path:
     //! what it takes to add scores computed elsewhere, which go by path.
     bool every_candidate = false;
@@ -67,6 +66,9 @@ struct InventorySearchResult
 
 //! Path (joined by ' ', starting with \a path) and searchable text of every product. About a second.
 QList<std::pair<QString, QString>> product_texts(const InventoryReader& inventory, const QString& path);
+
+//! Raw BM25 score of the products holding a word of \a text, by the same paths.
+QHash<QString, double> product_word_scores(const InventoryReader& inventory, const QString& path, const QString& text);
 
 //! The values of a metadata field, each once. Reads every product: about 50 ms for Speasy's inventory.
 QStringList distinct_values(const InventoryReader& inventory, const InventoryProducts& products, const QString& field);

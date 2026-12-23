@@ -57,16 +57,9 @@ QString query_text(const Query& query, bool with_free_text)
         for (const auto& token : query.free_text_tokens)
             words.append(quoted_if_needed(token));
     for (const auto& filter : query.filters)
-        if (!is_field(filter, "provider") && !is_computed(filter))
+        if (!is_computed(filter))
             words.append(filter.field + ':' + quoted_if_needed(filter.value));
     return words.join(' ');
-}
-
-bool provider_matches(const Query& query, const QString& provider)
-{
-    return std::all_of(query.filters.begin(), query.filters.end(), [&](const QueryFilter& filter)
-                       { return !is_field(filter, "provider")
-                             || provider.compare(filter.value, Qt::CaseInsensitive) == 0; });
 }
 
 bool computed_filters_match(const InventoryReader& inventory, NodeId product, const QList<QueryFilter>& filters)
@@ -186,9 +179,6 @@ void InventorySearch::search(const InventorySearchRequest& request, QObject* rec
                 const auto& inventory = cache.products(reader);
                 result.inventory = cache.inventory;
                 const auto& query = request.query;
-                if (!provider_matches(query, request.provider))
-                    return [result, done] { done(result); };
-
                 const auto text = query_text(query, true);
                 const auto filters = query_text(query, false);
                 const bool has_text = !query.free_text_tokens.isEmpty();
@@ -282,4 +272,15 @@ QList<std::pair<QString, QString>> product_texts(const InventoryReader& inventor
             }
         });
     return texts;
+}
+
+QHash<QString, double> product_word_scores(const InventoryReader& inventory, const QString& path, const QString& text)
+{
+    QHash<NodeId, QString> paths { { InventoryReader::root, path } };
+    QHash<QString, double> scores;
+    for (const auto& [product, score] : inventory.word_scores(text))
+        scores.insert(folder_path(inventory, inventory.parent(product), paths) + ' '
+                          + inventory_rules::shown_name(inventory, product),
+                      score);
+    return scores;
 }

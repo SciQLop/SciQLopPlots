@@ -20,6 +20,7 @@
 -- Mail : alexis.jeandet@member.fsf.org
 ----------------------------------------------------------------------------*/
 #include "SciQLopPlots/Products/ProductRef.hpp"
+#include "SciQLopPlots/Products/ProductsModel.hpp"
 #include "SciQLopPlots/Products/InventoryMount.hpp"
 #include "SciQLopPlots/Products/ProductsNode.hpp"
 #include <QAbstractItemModel>
@@ -60,7 +61,10 @@ QString ProductRef::name() const
 
 QString ProductRef::display_name() const
 {
-    return m_mount != nullptr ? name() : m_node->display_name();
+    if (m_mount == nullptr)
+        return m_node->display_name();
+    const auto label = inventory_rules::label(m_mount->inventory(), m_id);
+    return label.isEmpty() ? name() : label;
 }
 
 QString ProductRef::tooltip() const
@@ -87,9 +91,9 @@ QStringList ProductRef::path() const
 SearchableProducts SearchableProducts::in(const QAbstractItemModel* products)
 {
     SearchableProducts found;
-    for (int row = 0; products != nullptr && row < products->rowCount(); ++row)
-        if (auto* node = static_cast<ProductsModelNode*>(products->index(row, 0).internalPointer()))
-            found.add(node);
+    // From the root, where an inventory may be mounted too: it may have no row yet.
+    if (const auto* model = qobject_cast<const ProductsModel*>(products))
+        found.add(model->root());
     return found;
 }
 

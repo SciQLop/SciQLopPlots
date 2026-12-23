@@ -51,7 +51,7 @@ def _copied_nodes(mounted):
 def _mount(missions=MISSIONS):
     path = [f"speasy_{uuid.uuid4().hex[:8]}"]
     inventory = store.Inventory()
-    ProductsModel.instance().mount_inventory(path, inventory, "Speasy", {})
+    ProductsModel.instance().mount_inventory(path, inventory, {})
     inventory.attach("cda", _inventory_store(missions))
     _flush()
     return inventory, path
@@ -136,7 +136,7 @@ def test_same_results_as_with_nodes(qtbot, mounted, query):
 @pytest.mark.parametrize("query, expected", [
     ("units:nT", {"ACE/fgm/b_gse", "ACE/fgm/b_mag", "MMS1/fgm/b_gsm"}),
     ("type:vector", {"ACE/fgm/b_gse", "MMS1/fgm/b_gsm"}),
-    ("provider:speasy units:keV", {"MMS1/fpi/ions"}),
+    ("provider:cda units:keV", {"MMS1/fpi/ions"}),
     ("provider:other", set()),
     ("after:2021", {"ACE/swe/density"}),
 ])
@@ -150,7 +150,7 @@ def test_the_list_creates_no_node(qtbot, mounted):
     _, path = mounted
     before = _nodes(path)
     flat = ProductsFlatFilterModel(ProductsModel.instance())
-    _search(qtbot, flat, "provider:speasy b_gse")
+    _search(qtbot, flat, "provider:cda b_gse")
     index = flat.index(0, 0)
     assert index.data() == index.data(Qt.UserRole) == "b_gse"
     assert "<b>units:</b> nT" in index.data(Qt.ToolTipRole)
@@ -161,7 +161,7 @@ def test_the_list_creates_no_node(qtbot, mounted):
 def test_the_tree_shows_matches_and_the_folders_above(qtbot, mounted):
     _, path = mounted
     proxy = _tree_filter()
-    _search(qtbot, proxy, "units:nT provider:speasy")
+    _search(qtbot, proxy, "units:nT provider:cda")
     assert _nodes(path) == 1
     shown = {p for p in _shown(proxy) if p.startswith(path[0])}
     prefix = f"{path[0]}/cda"
@@ -292,6 +292,19 @@ def test_texts_of_what_is_no_inventory():
         ProductsModel.inventory_texts(object(), "root speasy")
 
 
+def test_word_scores_go_by_the_paths_of_the_texts(mounted):
+    inventory, path = mounted
+    outer = store.Inventory()
+    outer.attach("speasy", inventory)
+    texts = ProductsModel.inventory_texts(outer, "root")
+    scores = ProductsModel.inventory_word_scores(outer, "root", "density")
+    assert scores and set(scores) <= set(texts) and all("root speasy cda " in path for path in scores)
+    assert sorted(scores.values()) == sorted(score for _, score in outer.bm25("density"))
+    assert ProductsModel.inventory_word_scores(outer, "root", "zzzz") == {}
+    with pytest.raises(TypeError, match="Inventory"):
+        ProductsModel.inventory_word_scores(None, "root", "density")
+
+
 def test_nodes_can_be_read_while_the_inventory_changes(qtbot, mounted):
     """Contents are read on first use from any thread; the GUI thread moves the inventory meanwhile."""
     inventory, path = mounted
@@ -341,8 +354,8 @@ def test_a_search_asked_as_another_one_ends_loses_neither(qtbot, mounted):
 def test_a_provider_arriving_during_a_search_keeps_the_query(qtbot, mounted):
     inventory, path = mounted
     proxy = _tree_filter()
-    _search(qtbot, proxy, "units:nT provider:speasy")
-    proxy.set_query(QueryParser.parse("units:keV provider:speasy"))
+    _search(qtbot, proxy, "units:nT")
+    proxy.set_query(QueryParser.parse("units:keV"))
     inventory.attach("other", _inventory_store({"X": {"y": {"p": dict(units="keV")}}}, "other"))
     _flush(3)
     qtbot.waitUntil(lambda: not proxy.searching(), timeout=5000)
@@ -352,7 +365,7 @@ def test_a_provider_arriving_during_a_search_keeps_the_query(qtbot, mounted):
 def test_folders_stay_while_the_search_runs_again(qtbot, mounted):
     inventory, path = mounted
     proxy = _tree_filter()
-    _search(qtbot, proxy, "units:nT provider:speasy")
+    _search(qtbot, proxy, "units:nT provider:cda")
     before = _shown(proxy)
     ProductsModel.instance().add_node([f"plugin_{uuid.uuid4().hex[:8]}"], ProductsModelNode("p"))
     assert proxy.searching()
