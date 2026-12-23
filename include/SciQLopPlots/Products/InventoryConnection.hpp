@@ -22,27 +22,55 @@
 #pragma once
 #include "SciQLopPlots/Products/inventory_db.h"
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QVariant>
 #include <functional>
 
-//! One pinned version of an inventory store, read through its C interface: it holds integers, no pointer into the
-//! store. The only code calling that interface. Reads work from any thread; construction, update and destruction
-//! belong to one.
-class InventoryConnection
+//! Reads one version of an inventory store through its C interface: it holds integers, no pointer into the store.
+//! Usable from any thread, as long as its connection is open.
+class InventoryReader
 {
+protected:
     InventoryDbApi m_api;
     uint64_t m_connection = 0;
     uint64_t m_version = 0;
-    std::function<void()> m_changed;
 
+    explicit InventoryReader(const InventoryDbApi& api) : m_api(api) { }
+    InventoryReader _at(uint64_t version) const;
     bool _check(int32_t status) const;
-    static void _notify(void* self);
 
 public:
     using NodeId = uint64_t;
     static constexpr NodeId root = INVENTORY_DB_ROOT;
 
+    struct Hit
+    {
+        NodeId node;
+        int score;
+    };
+
+    QList<NodeId> children(NodeId node) const;
+    //! The root's own parent, and an unknown node's, is the root.
+    NodeId parent(NodeId node) const;
+    QString text(NodeId node, InvText which) const;
+    //! Strings, numbers and flat lists of them; anything else is left out.
+    QMap<QString, QVariant> metadata(NodeId node) const;
+    QVariant metadata(NodeId node, const QByteArray& key) const;
+    void collect_metadata_keys(NodeId node, QSet<QByteArray>& keys) const;
+    //! Products matching a query in the search bar's syntax. The first call builds the store's index (about 1 s).
+    QList<Hit> search(const QString& query) const;
+};
+
+//! The connection itself, on one pinned version. The only code calling the C interface, with InventoryReader.
+class InventoryConnection : public InventoryReader
+{
+    std::function<void()> m_changed;
+    uint64_t m_subscription = 0;
+
+    static void _notify(void* self);
+
+public:
     //! What happened since the previous version: hosts whose children changed, nodes whose content changed.
     struct Changes
     {
@@ -57,13 +85,12 @@ public:
     InventoryConnection(const InventoryConnection&) = delete;
     InventoryConnection& operator=(const InventoryConnection&) = delete;
 
-    //! Moves to the latest version.
+    //! Moves to the latest version. Not while another thread reads through this object: give it latest() instead.
     Changes update();
 
-    QList<NodeId> children(NodeId node) const;
-    //! The root's own parent, and an unknown node's, is the root.
-    NodeId parent(NodeId node) const;
-    QString text(NodeId node, InvText which) const;
-    //! Strings, numbers and flat lists of them; anything else is left out.
-    QMap<QString, QVariant> metadata(NodeId node) const;
+    //! Reads whatever version is the latest at each call.
+    InventoryReader latest() const;
+
+    //! \a changed won't be called after this returns.
+    void stop_notifications();
 };

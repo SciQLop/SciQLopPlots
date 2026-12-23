@@ -24,7 +24,6 @@
 #include "SciQLopPlots/Products/InventoryMount.hpp"
 #include "SciQLopPlots/Products/ProductsModel.hpp"
 #include "SciQLopPlots/Icons/icons.hpp"
-#include "fmt/format.h"
 #include <QDebug>
 #include <QMutexLocker>
 #include <QThread>
@@ -86,16 +85,44 @@ void ProductsModelNode::_load_children()
     _insert_children(0, m_mount->make_children(m_inventory_id));
 }
 
-void ProductsModelNode::_load_content() const
+template <typename T>
+T ProductsModelNode::_content(const T& member) const
 {
-    if (m_content_loaded || m_mount == nullptr)
-        return;
+    if (m_mount == nullptr)
+        return member;
     const QMutexLocker lock(&m_mount->content_mutex);
-    if (m_content_loaded)
-        return;
-    const auto content = m_mount->content(m_inventory_id, m_node_type == ProductsModelNodeType::PARAMETER);
-    _set_content(content.metadata, content.type);
-    m_content_loaded = true;
+    if (!m_content_loaded)
+    {
+        const auto content = m_mount->content(m_inventory_id, m_node_type == ProductsModelNodeType::PARAMETER);
+        _set_content(content.metadata, content.type);
+        m_content_loaded = true;
+    }
+    return member;
+}
+
+QString ProductsModelNode::tooltip() const
+{
+    return _content(m_tooltip);
+}
+
+QString ProductsModelNode::raw_text() const
+{
+    return _content(m_raw_text);
+}
+
+QMap<QString, QVariant> ProductsModelNode::metadata() const
+{
+    return _content(m_metadata);
+}
+
+QVariant ProductsModelNode::metadata(const QString& key) const
+{
+    return metadata().value(key);
+}
+
+ParameterType ProductsModelNode::parameter_type() const
+{
+    return _content(m_parameter_type);
 }
 
 void ProductsModelNode::_insert_children(int row, const QList<ProductsModelNode*>& children)
@@ -113,15 +140,21 @@ void ProductsModelNode::_set_content(const QMap<QString, QVariant>& metadata, Pa
 {
     m_metadata = metadata;
     m_parameter_type = parameter_type;
-    m_tooltip = fmt::format("<h3>{}</h3>", name().toStdString()).c_str();
-    m_raw_text = name();
-    for (auto [key, value] : metadata.asKeyValueRange())
+    const auto description = describe_product(name(), metadata);
+    m_tooltip = description.tooltip;
+    m_raw_text = description.raw_text;
+}
+
+ProductDescription describe_product(const QString& name, const QMap<QString, QVariant>& metadata)
+{
+    ProductDescription description { "<h3>" + name + "</h3>", name };
+    for (const auto& [key, value] : metadata.asKeyValueRange())
     {
-        m_tooltip.append(
-            fmt::format("<br/><b>{}:</b> {}", key.toStdString(), value.toString().toStdString())
-                .c_str());
-        m_raw_text.append(' ' + key + ": " + value.toString());
+        const auto text = value.toString();
+        description.tooltip.append("<br/><b>" + key + ":</b> " + text);
+        description.raw_text.append(' ' + key + ": " + text);
     }
+    return description;
 }
 
 // No silent same-name replacement here: structural changes on a node that is
@@ -172,7 +205,7 @@ const QIcon& ProductsModelNode::icon()
 
 void ProductsModelNode::set_tooltip(const QString& tooltip)
 {
-    _load_content();
+    _content(m_tooltip); // a first read would replace it
     m_tooltip = tooltip;
 }
 

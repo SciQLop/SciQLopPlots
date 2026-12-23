@@ -26,7 +26,6 @@
 #include <QMap>
 #include <QObject>
 #include <QVariant>
-#include <atomic>
 
 class InventoryMount;
 class ProductsModel;
@@ -38,6 +37,14 @@ enum class ProductsModelNodeType
     FOLDER
 };
 
+//! What a node shows about itself: its tooltip, and the text the search reads.
+struct ProductDescription
+{
+    QString tooltip;
+    QString raw_text;
+};
+ProductDescription describe_product(const QString& name, const QMap<QString, QVariant>& metadata);
+
 class ProductsModelNode : public QObject
 {
     Q_OBJECT
@@ -48,14 +55,16 @@ class ProductsModelNode : public QObject
     InventoryMount* m_mount = nullptr;
     quint64 m_inventory_id = 0;
     bool m_children_loaded = true;
-    mutable std::atomic<bool> m_content_loaded { true };
+    mutable bool m_content_loaded = true;
 
     ProductsModelNode(InventoryMount* mount, quint64 inventory_id, const QString& name, const QString& provider,
                       ProductsModelNodeType node_type, const QString& icon);
 
     //! Does nothing on another thread than the node's: a node belongs to the thread creating it.
     void _load_children();
-    void _load_content() const;
+    //! A copy of one of the content's members. A mounted inventory changes them on the GUI thread, under a lock.
+    template <typename T>
+    T _content(const T& member) const;
     void _set_content(const QMap<QString, QVariant>& metadata, ParameterType parameter_type) const;
     void _insert_children(int row, const QList<ProductsModelNode*>& children);
 
@@ -137,6 +146,14 @@ public:
         return m_children_loaded ? !m_children.isEmpty() : m_node_type == ProductsModelNodeType::FOLDER;
     }
 
+    //! Without creating those of a mounted inventory's folder.
+    inline const QList<ProductsModelNode*>& loaded_children() const { return m_children; }
+
+    //! Set on the node where an inventory is mounted, and on the nodes it created.
+    inline InventoryMount* mount() const { return m_mount; }
+    //! 0 where the inventory is mounted.
+    inline quint64 inventory_id() const { return m_inventory_id; }
+
     inline QList<ProductsModelNode*> children_nodes()
     {
         _load_children();
@@ -154,23 +171,11 @@ public:
 
     void set_tooltip(const QString& tooltip);
 
-    inline const QString& tooltip() const noexcept
-    {
-        _load_content();
-        return m_tooltip;
-    }
+    QString tooltip() const;
 
-    const QMap<QString, QVariant>& metadata() const noexcept
-    {
-        _load_content();
-        return m_metadata;
-    }
+    QMap<QString, QVariant> metadata() const;
 
-    inline const QVariant metadata(const QString& key) const noexcept
-    {
-        _load_content();
-        return m_metadata.value(key);
-    }
+    QVariant metadata(const QString& key) const;
 
     inline ProductsModelNodeType node_type() const noexcept { return m_node_type; }
 
@@ -185,17 +190,9 @@ public:
 
     inline void set_display_name(const QString& display_name) { m_display_name = display_name; }
 
-    inline const QString& raw_text() const noexcept
-    {
-        _load_content();
-        return m_raw_text;
-    }
+    QString raw_text() const;
 
-    inline ParameterType parameter_type() const noexcept
-    {
-        _load_content();
-        return m_parameter_type;
-    }
+    ParameterType parameter_type() const;
 
     inline const QString& provider() const noexcept { return m_provider; }
 };

@@ -30,7 +30,8 @@ InventoryMount::InventoryMount(ProductsModel* model, ProductsModelNode* host, co
         , m_host(host)
         , m_provider(provider)
         , m_archives(archives)
-        , m_inventory(std::make_unique<InventoryConnection>(api, [this] { _queue_sync(); }))
+        , m_inventory(std::make_shared<InventoryConnection>(api, [this] { _queue_sync(); }))
+        , m_search(new InventorySearch(m_inventory, this))
 {
     host->m_mount = this;
     host->m_inventory_id = InventoryConnection::root;
@@ -39,6 +40,8 @@ InventoryMount::InventoryMount(ProductsModel* model, ProductsModelNode* host, co
 
 InventoryMount::~InventoryMount()
 {
+    if (m_inventory)
+        m_inventory->stop_notifications();
     for (auto* node : std::as_const(m_nodes))
         node->m_mount = nullptr;
     if (m_host)
@@ -64,7 +67,18 @@ void InventoryMount::_sync()
 {
     if (!m_inventory || !m_host)
         return;
-    const auto changes = m_inventory->update();
+    InventoryConnection::Changes changes;
+    {
+        const QMutexLocker lock(&content_mutex);
+        changes = m_inventory->update();
+        for (const auto id : changes.content)
+            if (auto* node = m_nodes.value(id))
+                node->m_content_loaded = false;
+        if (changes.everything)
+            for (auto* node : std::as_const(m_nodes))
+                node->m_content_loaded = false;
+    }
+    m_search->invalidate();
     if (changes.everything)
         _reconcile_loaded_nodes(m_host);
     for (const auto id : changes.children)
@@ -75,10 +89,25 @@ void InventoryMount::_sync()
     }
     for (const auto id : changes.content)
         if (auto* node = m_nodes.value(id))
-        {
-            node->m_content_loaded = false;
             m_model->node_data_changed(node, {});
-        }
+    Q_EMIT m_model->inventory_changed();
+}
+
+void InventoryMount::search(const Query& query, bool every_candidate, QObject* receiver,
+                            std::function<void(const InventorySearchResult&)> done)
+{
+    m_search->search({ query, m_host->path().join(' '), m_provider, every_candidate }, receiver, std::move(done));
+}
+
+void InventoryMount::list_fields(
+    QObject* receiver, std::function<void(const QSet<QString>&, std::shared_ptr<const InventoryProducts>)> done)
+{
+    m_search->list_fields(receiver, std::move(done));
+}
+
+ProductsModelNode* InventoryMount::host() const
+{
+    return m_host;
 }
 
 //! A folder shows once it holds a product, and goes with its last one: so may the folders above it.
@@ -104,10 +133,7 @@ void InventoryMount::_reconcile_loaded_nodes(ProductsModelNode* node)
     _reconcile(node);
     for (auto* child : node->children_nodes())
         if (child->m_mount == this)
-        {
-            child->m_content_loaded = false;
             _reconcile_loaded_nodes(child);
-        }
     m_model->node_data_changed(node, {});
 }
 
@@ -166,7 +192,7 @@ ProductsModelNode* InventoryMount::_make_node(NodeId id)
     const bool archive = _is_archive(id);
     const auto type = inventory_rules::is_product(*m_inventory, id) ? ProductsModelNodeType::PARAMETER
                                                                     : ProductsModelNodeType::FOLDER;
-    auto* node = new ProductsModelNode(this, id, m_inventory->text(id, archive ? INV_TEXT_KEY : INV_TEXT_DISPLAY),
+    auto* node = new ProductsModelNode(this, id, inventory_rules::shown_name(*m_inventory, id),
                                        type == ProductsModelNodeType::PARAMETER ? m_provider : QString {}, type,
                                        archive ? _archive_info(id, "icon").toString() : QString {});
     m_nodes.insert(id, node);
@@ -205,6 +231,8 @@ void InventoryMount::node_destroyed(NodeId id)
         return;
     }
     // The mount point is gone, its nodes follow. They still point here, so the mount itself goes last.
+    m_inventory->stop_notifications();
+    const QMutexLocker lock(&content_mutex);
     m_inventory.reset();
     deleteLater();
 }
