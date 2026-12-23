@@ -22,6 +22,7 @@
 #include "SciQLopPlots/Products/InventoryMount.hpp"
 #include "SciQLopPlots/Products/ProductsModel.hpp"
 #include <QSet>
+#include <QThread>
 
 InventoryMount::InventoryMount(ProductsModel* model, ProductsModelNode* host, const InventoryDbApi* api,
                                const QString& provider, const QMap<QString, QVariant>& archives)
@@ -51,14 +52,17 @@ InventoryMount::~InventoryMount()
 void InventoryMount::_queue_sync()
 {
     if (!m_sync_queued.exchange(true))
-        QMetaObject::invokeMethod(
-            this,
-            [this]
-            {
-                m_sync_queued = false;
-                _sync();
-            },
-            Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this] { apply_changes(); }, Qt::QueuedConnection);
+}
+
+void InventoryMount::apply_changes()
+{
+    if (m_syncing || QThread::currentThread() != thread())
+        return;
+    m_syncing = true;
+    while (m_sync_queued.exchange(false))
+        _sync();
+    m_syncing = false;
 }
 
 // The nodes are compared with the latest version, once for any number of changes, instead of replaying each change:

@@ -46,6 +46,7 @@ class InventoryMount : public QObject
     QMap<QString, QVariant> m_archives; //!< per archive key: "description", "icon"
     QHash<NodeId, ProductsModelNode*> m_nodes;
     std::atomic<bool> m_sync_queued { false };
+    bool m_syncing = false;
     std::shared_ptr<InventoryConnection> m_inventory; //!< shared with searches in progress
     InventorySearch* m_search;
 
@@ -67,6 +68,10 @@ public:
     InventoryMount(ProductsModel* model, ProductsModelNode* host, const InventoryDbApi* api, const QString& provider,
                    const QMap<QString, QVariant>& archives);
     ~InventoryMount() override;
+
+    //! Shows the inventory's latest changes now rather than at the next turn of the event loop. Does nothing on
+    //! another thread, nor from a slot called because of these changes.
+    void apply_changes();
 
     //! Called by the nodes.
     QList<ProductsModelNode*> make_children(NodeId id);

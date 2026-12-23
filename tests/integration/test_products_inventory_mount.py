@@ -222,6 +222,24 @@ def test_changes_keep_the_rest_of_the_tree(mounted):
     del tester
 
 
+def test_what_was_just_published_is_found(mounted):
+    """As after add_node: a script publishes a product, then plots it, without a turn of the event loop."""
+    inventory, path = mounted
+    seen = []
+
+    def publish_more():
+        if not seen:
+            inventory.attach("amda", _archive("amda").finish())
+            seen.append(ProductsModel.node([*path, "cda"]) is not None)
+    model = ProductsModel.instance()
+    model.inventory_changed.connect(publish_more)
+    inventory.attach("cda", _archive().finish())
+    assert ProductsModel.node([*path, "cda", "ACE", "AC_H0", "bx"]) is not None
+    assert seen == [True]
+    assert _names(path) == ["cda", "amda"]
+    model.inventory_changed.disconnect(publish_more)
+
+
 def test_a_refresh_keeps_the_nodes_still_there(mounted):
     """Plots hold their product's node, and views their open folders: a refreshed archive must not replace them."""
     inventory, path = mounted

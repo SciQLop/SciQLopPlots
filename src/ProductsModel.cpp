@@ -320,6 +320,9 @@ ProductsModelNode* ProductsModel::_resolve(const QStringList& path) const
         without_root.removeFirst();
     for (const auto& name : without_root)
     {
+        // What was just published must be found, as after add_node.
+        if (parent->m_mount != nullptr && parent == parent->m_mount->host())
+            parent->m_mount->apply_changes();
         auto node = parent->child(name);
         if (node == nullptr)
             return nullptr;
