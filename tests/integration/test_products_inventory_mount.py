@@ -7,6 +7,7 @@ import gc
 import math
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 
@@ -605,7 +606,8 @@ stop.set(); [t.join() for t in threads]
 assert seen <= {"p" * 40, "q" * 40}, seen
 print("fine")
 """
-    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", code], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", code], capture_output=True, text=True, timeout=60,
+                          cwd=tempfile.gettempdir())
     assert done.returncode == 0 and "fine" in done.stdout, done.stderr[-2000:]
 
 
@@ -657,5 +659,6 @@ app.processEvents()
 assert sorted(n.name() for n in ProductsModel.node(["root"]).children_nodes()) == ["Scenes", "p0", "p1", "p2"]
 print("fine")
 """
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                          cwd=tempfile.gettempdir())
     assert done.returncode == 0 and "fine" in done.stdout, done.stderr

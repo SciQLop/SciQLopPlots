@@ -36,7 +36,7 @@ dynamic = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-qt", "pytest-timeout", "hypothesis", "python-dateutil", "numpy", "speasy-inventory-store>=0.3.0"]
+test = ["pytest", "pytest-qt", "pytest-timeout", "hypothesis", "python-dateutil", "numpy", "speasy-inventory-store>=0.4.0"]
 
 [project.urls]
 homepage = "https://github.com/SciQLop/SciQLopPlots"
