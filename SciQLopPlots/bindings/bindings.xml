@@ -2435,6 +2435,37 @@ static void unlink_wrapper_when_destroyed(QObject* plot)
               }
           </inject-code>
         </add-function>
+        <add-function signature="inventory_texts(PyObject@inventory@, QString@path@)" return-type="QHash&lt;QString,QString&gt;" static="yes">
+          <inject-code class="target" position="beginning">
+              PyObject* capsule = PyObject_CallMethod(%PYARG_1, "__inventory_db_c_api__", nullptr);
+              if (capsule == nullptr) {
+                  PyErr_Clear();
+                  PyErr_SetString(PyExc_TypeError, "inventory_texts: inventory must be a speasy_inventory_store.Inventory");
+                  return nullptr;
+              }
+              const auto* api = static_cast&lt;const InventoryDbApi*&gt;(
+                  PyCapsule_GetPointer(capsule, INVENTORY_DB_CAPSULE_NAME));
+              if (api == nullptr) {
+                  Py_DECREF(capsule);
+                  return nullptr;
+              }
+              QHash&lt;QString, QString&gt; texts;
+              std::string error;
+              Py_BEGIN_ALLOW_THREADS
+              try {
+                  texts = ProductsModel::inventory_texts(api, %2);
+              } catch (const std::exception&amp; e) {
+                  error = e.what();
+              }
+              Py_END_ALLOW_THREADS
+              Py_DECREF(capsule);
+              if (!error.empty()) {
+                  PyErr_SetString(PyExc_RuntimeError, error.c_str());
+                  return nullptr;
+              }
+              %PYARG_0 = %CONVERTTOPYTHON[QHash&lt;QString,QString&gt;](texts);
+          </inject-code>
+        </add-function>
         <modify-function signature="add_node(QStringList, ProductsModelNode*)">
           <inject-code class="target" position="end">
               // %0 (cppResult) is scoped to the try-block exception-handling wraps calls

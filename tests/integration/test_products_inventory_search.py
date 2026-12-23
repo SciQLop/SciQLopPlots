@@ -270,6 +270,28 @@ def test_corpus_snapshot_covers_the_inventory(qtbot, mounted):
     assert snapshot[" ".join(node.path())] == node.raw_text()
 
 
+def test_texts_of_an_inventory_from_another_thread(qtbot, mounted):
+    """What the snapshot says, without the model: the GUI thread doesn't wait for a big inventory."""
+    inventory, path = mounted
+    ProductsModel.instance().add_node(path[:1], ProductsModelNode(
+        "own", "test", {"units": "nT"}, ProductsModelNodeType.PARAMETER, ParameterType.Scalar))
+    flat = ProductsFlatFilterModel(ProductsModel.instance())
+    own, everything = flat.corpus_snapshot(False), flat.corpus_snapshot()
+    texts = []
+    reader = threading.Thread(
+        target=lambda: texts.append(ProductsModel.inventory_texts(inventory, " ".join(["root", *path]))))
+    reader.start()
+    reader.join()
+    assert _nodes(path) == 1
+    assert any(p.endswith(" own") for p in own) and not set(own) & set(texts[0])
+    assert texts[0] and everything == {**own, **texts[0]}
+
+
+def test_texts_of_what_is_no_inventory():
+    with pytest.raises(TypeError, match="Inventory"):
+        ProductsModel.inventory_texts(object(), "root speasy")
+
+
 def test_nodes_can_be_read_while_the_inventory_changes(qtbot, mounted):
     """Contents are read on first use from any thread; the GUI thread moves the inventory meanwhile."""
     inventory, path = mounted

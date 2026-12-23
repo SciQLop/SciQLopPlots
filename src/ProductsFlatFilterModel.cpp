@@ -200,12 +200,14 @@ void ProductsFlatFilterModel::add_inventory_result(InventoryMount* inventory, co
     finalize_if_complete();
 }
 
-QHash<QString, QString> ProductsFlatFilterModel::corpus_snapshot() const
+QHash<QString, QString> ProductsFlatFilterModel::corpus_snapshot(bool with_inventories) const
 {
     const auto products = SearchableProducts::in(m_source);
     QHash<QString, QString> snapshot;
     for (auto* node : products.nodes)
         snapshot.insert(node->path().join(' '), node->raw_text());
+    if (!with_inventories)
+        return snapshot;
     for (const auto* inventory : products.inventories)
         for (const auto& [path, text] : product_texts(inventory->inventory(), inventory->host()->path().join(' ')))
             snapshot.insert(path, text);
