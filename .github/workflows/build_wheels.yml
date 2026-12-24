@@ -89,6 +89,9 @@ jobs:
         uses: hendrikmuhs/ccache-action@v1
         with:
           key: ccache-wheels-${{ matrix.os }}-${{ matrix.arch }}
+          # Homebrew has no Intel build of ccache's dependencies any more: it compiles LLVM and
+          # Rust from source, past the 6-hour limit of a job. Take ccache's own release there.
+          install: ${{ matrix.os == 'macos-15-intel' && 'binary' || 'detect' }}
       - name: Install sccache (Windows)
         if: runner.os == 'Windows'
         uses: mozilla-actions/sccache-action@v0.0.11
