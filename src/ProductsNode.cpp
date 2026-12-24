@@ -233,6 +233,7 @@ const QIcon& ProductsModelNode::icon()
 void ProductsModelNode::set_tooltip(const QString& tooltip)
 {
     _content(m_tooltip); // a first read would replace it
+    const auto lock = _lock();
     m_tooltip = tooltip;
 }
 

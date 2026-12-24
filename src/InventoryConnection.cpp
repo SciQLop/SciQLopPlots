@@ -163,7 +163,8 @@ InventoryReader InventoryConnection::latest() const
 
 InventoryReader InventoryReader::_at(uint64_t version) const
 {
-    auto reader = *this;
+    InventoryReader reader(m_api);
+    reader.m_connection = m_connection; // not a copy: update() may be writing m_version
     reader.m_version = version;
     return reader;
 }
