@@ -51,6 +51,10 @@ class ProductsModel : public QAbstractItemModel
     //! Walks \a path like node() does: empty segments and one leading root name are skipped.
     ProductsModelNode* _resolve(const QStringList& path) const;
 
+    //! What to load for \a node to have children; empty when there is nothing to load.
+    static QString _unloaded_id(const ProductsModelNode* node);
+    void _request_load(ProductsModelNode* node);
+
     void _add_text_mime_data(QMimeData* mime_data, const QModelIndexList& indexes) const;
 
 public:
@@ -63,6 +67,10 @@ public:
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     int columnCount(const QModelIndex& parent = QModelIndex()) const override;
     bool hasChildren(const QModelIndex& parent = QModelIndex()) const override;
+    //! True for a folder of a mounted inventory whose content is still to load: a tree view then calls fetchMore() when
+    //! the user opens it, which emits load_requested().
+    bool canFetchMore(const QModelIndex& parent) const override;
+    void fetchMore(const QModelIndex& parent) override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     Qt::ItemFlags flags(const QModelIndex& index) const override;
 
@@ -112,6 +120,23 @@ public:
     void mount_inventory(const QStringList& path, const InventoryDbApi* inventory,
                          const QMap<QString, QVariant>& folders);
 
+    /*!
+     * \brief unloaded_id What is still to load on the way to \a path, as Speasy names it: "hapi/<server>/<dataset>".
+     *
+     * That is its deepest folder, when its content is still to load. Loading a server only gives its datasets: ask
+     * again after each load. Empty when nothing is to load: node(path) tells what there is. Call it from the model's
+     * thread. It loads nothing, and views don't show such a load.
+     */
+    QString unloaded_id(const QStringList& path) const;
+
+    /*!
+     * \brief load_finished Tell that what load_requested(\a path) asked for ended, after changing the inventory.
+     *
+     * \param error why it failed, shown in the folder's tooltip; the view closes the folder, and opening it again
+     * retries. Empty when it worked. From another thread, it applies later.
+     */
+    Q_SLOT void load_finished(const QStringList& path, const QString& error = {});
+
     //! What corpus_snapshot() tells of an inventory, mounted at \a path (its nodes' names, joined by spaces). Needs no
     //! node nor the model: for any thread, as reading everything takes about a second. Python runs meanwhile.
     static QHash<QString, QString> inventory_texts(const InventoryDbApi* inventory, const QString& path);
@@ -147,4 +172,9 @@ signals:
     //! remove_node() was called on a node of a mounted inventory: whoever fills it can take it out there. \a path
     //! starts below the root.
     Q_SIGNAL void removal_requested(const QStringList& path);
+    //! The content of a mounted inventory's folder is needed: whoever fills it loads it, then calls load_finished(\a
+    //! path). \a path starts below the root, \a product_id is Speasy's: "hapi/<server>/<dataset>".
+    Q_SIGNAL void load_requested(const QStringList& path, const QString& product_id);
+    //! load_finished() came with an error for the folder at \a index.
+    Q_SIGNAL void load_failed(const QModelIndex& index);
 };

@@ -75,6 +75,8 @@ ProductsView::ProductsView(QWidget* parent) : QWidget(parent)
     m_tree_view->setRootIsDecorated(true);
     m_tree_view->setAlternatingRowColors(true);
     m_tree_view->setDragEnabled(true);
+    connect(ProductsModel::instance(), &ProductsModel::load_failed, m_tree_view,
+            [this](const QModelIndex& index) { m_tree_view->collapse(m_tree_filter->mapFromSource(index)); });
     m_stack->addWidget(m_tree_view);
 
     m_flat_filter = new ProductsFlatFilterModel(ProductsModel::instance(), this);
