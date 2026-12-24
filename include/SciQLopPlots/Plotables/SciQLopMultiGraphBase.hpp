@@ -51,6 +51,9 @@ protected:
     std::map<int, ColumnPreset> _column_presets;
     //! Graph-wide styles, applied before each column's own preset.
     ColumnPreset _graph_preset;
+    bool _legend_expanded = false;
+
+    void _legend_items_recreated() override;
 
     void apply_style(int column, const ColumnPreset& preset);
     void apply_preset(int column);
@@ -130,6 +133,11 @@ public:
     void set_column_in_legend(int column, bool in_legend);
     //! The preset if one was set, else the component's flag, else true.
     bool column_in_legend(int column) const;
+
+    //! Whether the legend row lists the columns, each with its name and colour. A click on the
+    //! row's header changes it too. Holds before the first data, and when the row comes back.
+    void set_legend_expanded(bool expanded);
+    bool legend_expanded() const;
 
     //! Graph-wide styles: every component now and every one created later. A column preset or
     //! a component setter called afterwards still wins for its component.

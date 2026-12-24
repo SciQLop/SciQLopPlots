@@ -545,6 +545,7 @@ GRAPH_DECORATIONS = {
                                 lambda g: g.set_column_marker_shape(0, GraphMarkerShape.Circle)),
     "set_column_in_legend": (_graph, "replot", lambda g: g.set_column_in_legend(0, False)),
     "set_gap_threshold": (_graph, "replot", lambda g: g.set_gap_threshold(2.0)),
+    "set_legend_expanded": (_graph, "replot", lambda g: g.set_legend_expanded(True)),
 }
 
 COMPONENT_DECORATIONS = {
@@ -558,7 +559,7 @@ COMPONENT_DECORATIONS = {
 
 DECORATION_NAME = r"^(set|clear)_(fill|error)"
 # Every multigraph-level setter that ends in replot.
-GRAPH_SETTER_NAME = r"^((set|clear)_(fill|error|column)|set_gap_threshold$)"
+GRAPH_SETTER_NAME = r"^((set|clear)_(fill|error|column)|set_(gap_threshold|legend_expanded)$)"
 
 
 def _setters(cls, pattern):

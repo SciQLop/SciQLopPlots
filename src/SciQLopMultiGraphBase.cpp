@@ -454,3 +454,42 @@ bool SciQLopMultiGraphBase::column_in_legend(int column) const
         return _multiGraph->component(column).inLegend;
     return true;
 }
+
+namespace
+{
+QCPGroupLegendItem* legend_row_of(const QCPMultiGraph* graph)
+{
+    auto* plot = graph ? graph->parentPlot() : nullptr;
+    if (!plot || !plot->legend)
+        return nullptr;
+    for (int i = 0; i < plot->legend->itemCount(); ++i)
+        if (auto* row = qobject_cast<QCPGroupLegendItem*>(plot->legend->item(i));
+            row && row->multiGraph() == graph)
+            return row;
+    return nullptr;
+}
+}
+
+void SciQLopMultiGraphBase::_legend_items_recreated()
+{
+    SQPQCPAbstractPlottableWrapper::_legend_items_recreated();
+    if (auto* row = legend_row_of(_multiGraph))
+        row->setExpanded(_legend_expanded);
+}
+
+void SciQLopMultiGraphBase::set_legend_expanded(bool expanded)
+{
+    SCIQLOP_ON_OWNER_THREAD(set_legend_expanded(expanded));
+    _legend_expanded = expanded;
+    const QPointer<SciQLopMultiGraphBase> self(this);
+    if (auto* row = legend_row_of(_multiGraph))
+        row->setExpanded(expanded);
+    if (self) // setExpanded replots: a slot may have deleted this graph
+        Q_EMIT replot();
+}
+
+bool SciQLopMultiGraphBase::legend_expanded() const
+{
+    const auto* row = legend_row_of(_multiGraph);
+    return row ? row->expanded() : _legend_expanded;
+}
