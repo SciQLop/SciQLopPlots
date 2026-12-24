@@ -165,7 +165,7 @@ QVariant ProductsModel::data(const QModelIndex& index, int role) const
         switch (role)
         {
             case Qt::DisplayRole:
-                return node->display_name();
+                return node->m_loading ? node->display_name() + QStringLiteral(" (loading…)") : node->display_name();
             case Qt::UserRole:
                 // Identity, not presentation: UserRole is consumed as the node's
                 // key, so it must stay the objectName that path lookup matches.
@@ -173,7 +173,9 @@ QVariant ProductsModel::data(const QModelIndex& index, int role) const
             case Qt::DecorationRole:
                 return node->icon();
             case Qt::ToolTipRole:
-                return node->tooltip();
+                return node->m_load_error.isEmpty()
+                    ? node->tooltip()
+                    : node->tooltip() + "<br/><b>Could not load it:</b> " + node->m_load_error.toHtmlEscaped();
             case PRODUCT_FILTER_ROLE:
                 return node->raw_text();
             default:
@@ -330,7 +332,84 @@ bool ProductsModel::hasChildren(const QModelIndex& parent) const
 {
     if (!parent.isValid())
         return m_rootNode->has_children();
-    return parent.column() == 0 && static_cast<ProductsModelNode*>(parent.internalPointer())->has_children();
+    auto* node = static_cast<ProductsModelNode*>(parent.internalPointer());
+    return parent.column() == 0 && (node->has_children() || !_unloaded_id(node).isEmpty());
+}
+
+QString ProductsModel::_unloaded_id(const ProductsModelNode* node)
+{
+    const auto* mount = node->mount();
+    return mount != nullptr ? mount->unloaded_id(node) : QString {};
+}
+
+bool ProductsModel::canFetchMore(const QModelIndex& parent) const
+{
+    if (!parent.isValid())
+        return false;
+    const auto* node = static_cast<ProductsModelNode*>(parent.internalPointer());
+    return !node->m_loading && !_unloaded_id(node).isEmpty();
+}
+
+void ProductsModel::fetchMore(const QModelIndex& parent)
+{
+    if (canFetchMore(parent))
+        _request_load(static_cast<ProductsModelNode*>(parent.internalPointer()));
+}
+
+// A tree view calls fetchMore() each time it lays out an open folder: marked at once, so it asks once. The rest is
+// queued, as that is no place to change rows.
+void ProductsModel::_request_load(ProductsModelNode* node)
+{
+    node->m_loading = true;
+    node->m_load_error.clear();
+    QMetaObject::invokeMethod(
+        this,
+        [this, node = QPointer(node)]
+        {
+            if (!node)
+                return;
+            const auto product_id = _unloaded_id(node);
+            node->m_loading = !product_id.isEmpty(); // loaded meanwhile, by someone else using Speasy
+            node_data_changed(node, { Qt::DisplayRole, Qt::ToolTipRole });
+            if (node && node->m_loading)
+                Q_EMIT load_requested(node->path().mid(1), product_id);
+        },
+        Qt::QueuedConnection);
+}
+
+QString ProductsModel::unloaded_id(const QStringList& path) const
+{
+    if (QThread::currentThread() != thread())
+        throw std::runtime_error("unloaded_id must be called from the GUI thread");
+    const ProductsModelNode* deepest = nullptr;
+    for (qsizetype depth = 1; depth <= path.size(); ++depth)
+    {
+        const auto* node = _resolve(path.first(depth));
+        if (node == nullptr)
+            break;
+        deepest = node;
+    }
+    return deepest != nullptr ? _unloaded_id(deepest) : QString {};
+}
+
+void ProductsModel::load_finished(const QStringList& path, const QString& error)
+{
+    if (QThread::currentThread() != thread())
+    {
+        QMetaObject::invokeMethod(this, [this, path, error] { load_finished(path, error); }, Qt::QueuedConnection);
+        return;
+    }
+    // A dataset without parameters left the tree with its load.
+    const QPointer node = path.isEmpty() ? nullptr : _resolve(path);
+    if (!node || !node->m_loading)
+        return;
+    node->m_load_error = error;
+    if (!error.isEmpty())
+        Q_EMIT load_failed(make_index(node)); // while still marked: closing the folder must not ask again
+    if (!node)
+        return;
+    node->m_loading = false;
+    node_data_changed(node, { Qt::DisplayRole, Qt::ToolTipRole });
 }
 
 ProductsModelNode* ProductsModel::_resolve(const QStringList& path) const

@@ -81,6 +81,9 @@ public:
     inventory_rules::Content content(NodeId id, bool is_product) const;
     void node_destroyed(NodeId id);
 
+    //! What to load for \a node to have children, as Speasy names it; empty when there is nothing to load.
+    QString unloaded_id(const ProductsModelNode* node) const;
+
     //! Someone replaced a child of \a parent, one of this mount's folders, by a node of theirs.
     void child_replaced(ProductsModelNode* parent);
 

@@ -89,8 +89,11 @@ void InventoryMount::_sync()
         _sync_visibility_above(id);
     }
     for (const auto id : changes.content)
+    {
+        _sync_visibility_above(id); // a dataset can load without any parameter
         if (auto* node = m_nodes.value(id))
             m_model->node_data_changed(node, {});
+    }
     Q_EMIT m_model->inventory_changed();
 }
 
@@ -359,6 +362,13 @@ inventory_rules::Content InventoryMount::content(NodeId id, bool is_product) con
     if (const auto description = _folder_info(id, "description"); description.isValid())
         return { { { "description", description } } };
     return inventory_rules::folder_content(*m_inventory, id);
+}
+
+QString InventoryMount::unloaded_id(const ProductsModelNode* node) const
+{
+    if (!m_inventory || !_is_mine(node) || !inventory_rules::is_unloaded(*m_inventory, node->m_inventory_id))
+        return {};
+    return inventory_rules::speasy_id(*m_inventory, node->m_inventory_id);
 }
 
 void InventoryMount::node_destroyed(NodeId id)

@@ -61,6 +61,10 @@ class ProductsModelNode : public QObject
     bool m_children_loaded = true;
     mutable bool m_content_loaded = true;
 
+    // Its content was asked to whoever fills the inventory. Used by the model, on its thread.
+    bool m_loading = false;
+    QString m_load_error;
+
     ProductsModelNode(InventoryMount* mount, quint64 inventory_id, const QString& name, const QString& provider,
                       ProductsModelNodeType node_type, const QString& icon);
 

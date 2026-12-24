@@ -44,7 +44,14 @@ bool is_product(const InventoryReader& inventory, NodeId node);
 //! The root of a provider's tree: its uid is its provider's name.
 bool is_archive(const InventoryReader& inventory, NodeId node);
 
-//! Products to plot, and folders with at least one of them somewhere below.
+//! A HAPI server or dataset whose content Speasy hasn't asked for yet. Its kind counts: the servers Speasy's proxy
+//! gives filled are plain folders, and their metadata still says they aren't loaded.
+bool is_unloaded(const InventoryReader& inventory, NodeId node);
+
+//! "provider/uid", as Speasy names what its archives hold.
+QString speasy_id(const InventoryReader& inventory, NodeId node);
+
+//! Products to plot, and folders with at least one of them, or something to load, somewhere below.
 bool is_visible(const InventoryReader& inventory, NodeId node);
 
 //! An archive goes by its key ("cda"), the rest by its display name.

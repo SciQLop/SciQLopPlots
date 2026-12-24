@@ -32,17 +32,14 @@ using namespace inventory_rules;
 const QStringList PRODUCT_KINDS { "ParameterIndex", "TemplatedParameterIndex", "VirtualProduct" };
 const QStringList HIDDEN_KINDS { "CatalogIndex", "TimetableIndex", "ComponentIndex", "ArgumentListIndex",
                                  "ArgumentIndex" };
+//! They load on first use.
+const QStringList LAZY_KINDS { "HapiServerIndex", "HapiDatasetIndex" };
 //! Time series of positions, which carry no description of their components.
 const QStringList TRAJECTORY_PROVIDERS { "ssc", "UiowaEphTool", "cdpp3dview" };
 const char* const PARAMETER_TYPE = "_parameter_type";
 const char* const DISPLAY_NAME = "_display_name";
 //! 3x3 matrices, read for frame rotations: nothing to plot.
 const QString TRANSFORMS = "cdpp3dview/Transforms/";
-
-QString speasy_id(const InventoryReader& inventory, NodeId node)
-{
-    return inventory.text(node, INV_TEXT_PROVIDER) + '/' + inventory.text(node, INV_TEXT_UID);
-}
 
 //! A product of an archive has an id there; what others publish is only what its metadata tells.
 bool is_of_an_archive(const InventoryReader& inventory, NodeId node)
@@ -166,6 +163,17 @@ bool is_archive(const InventoryReader& inventory, NodeId node)
     return !provider.isEmpty() && inventory.text(node, INV_TEXT_UID) == provider && !is_product(inventory, node);
 }
 
+QString speasy_id(const InventoryReader& inventory, NodeId node)
+{
+    return inventory.text(node, INV_TEXT_PROVIDER) + '/' + inventory.text(node, INV_TEXT_UID);
+}
+
+bool is_unloaded(const InventoryReader& inventory, NodeId node)
+{
+    return LAZY_KINDS.contains(inventory.text(node, INV_TEXT_KIND))
+        && !inventory.metadata(node, "hapi_loaded").toBool();
+}
+
 bool is_visible(const InventoryReader& inventory, NodeId node)
 {
     const auto kind = inventory.text(node, INV_TEXT_KIND);
@@ -175,7 +183,8 @@ bool is_visible(const InventoryReader& inventory, NodeId node)
         return false;
     const auto children = inventory.children(node);
     return std::any_of(children.begin(), children.end(),
-                       [&](NodeId child) { return is_visible(inventory, child); });
+                       [&](NodeId child) { return is_visible(inventory, child); })
+        || is_unloaded(inventory, node);
 }
 
 QList<NodeId> visible_children(const InventoryReader& inventory, NodeId node)

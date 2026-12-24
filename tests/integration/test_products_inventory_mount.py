@@ -297,7 +297,7 @@ def test_a_folder_appears_with_its_first_product(mounted):
     inventory, path = mounted
     model = ProductsModel.instance()
     a = _archive()
-    lazy = a.add(a.root, "server", "HapiServerIndex")
+    lazy = a.add(a.root, "server")
     segment = inventory.attach("cda", a.finish())
     _flush()
     assert _names([*path, "cda"]) == ["ACE"]
