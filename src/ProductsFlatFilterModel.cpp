@@ -168,6 +168,7 @@ void ProductsFlatFilterModel::rebuild()
 {
     drop_results();
     m_rebuild_timer->stop();
+    m_scores_changed = false;
 
     const auto products = SearchableProducts::in(m_source);
     for (auto* node : products.nodes)
@@ -300,8 +301,11 @@ void ProductsFlatFilterModel::append_results(const QList<ScoredProduct>& matches
 
 void ProductsFlatFilterModel::finalize_if_complete()
 {
-    if (!m_batch_timer->isActive() && m_pending_inventories == 0)
-        finalize_batch();
+    if (m_batch_timer->isActive() || m_pending_inventories > 0)
+        return;
+    finalize_batch();
+    if (m_scores_changed)
+        rebuild();
 }
 
 void ProductsFlatFilterModel::finalize_batch()

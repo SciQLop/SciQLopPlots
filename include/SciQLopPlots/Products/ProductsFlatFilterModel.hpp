@@ -72,6 +72,7 @@ class ProductsFlatFilterModel : public QAbstractListModel
     int m_batch_cursor = 0;
     int m_batch_generation = 0;
     QTimer* m_batch_timer;
+    bool m_scores_changed = false; // since the search in progress began
     // Coalesces source-model change notifications: a bulk ingest fires
     // rowsInserted once per product, and rebuilding per notification is
     // O(products^2). One rebuild per event-loop turn instead.
@@ -105,27 +106,16 @@ public:
 
     void set_query(const Query& query);
 
+    //! From any thread, at any moment: a search in progress ends, then runs once more with these.
     void set_external_scores(const QString& signal_name, const QHash<QString, QVariant>& scores)
     {
         m_score_signals.set_scores(signal_name, scores);
-        QMetaObject::invokeMethod(
-            this,
-            [this] {
-                if (!m_batch_timer->isActive() || m_pending_inventories > 0)
-                    set_query(m_query);
-            },
-            Qt::QueuedConnection);
+        _search_again();
     }
     void set_signal_enabled(const QString& signal_name, bool enabled)
     {
         m_score_signals.set_signal_enabled(signal_name, enabled);
-        QMetaObject::invokeMethod(
-            this,
-            [this] {
-                if (!m_batch_timer->isActive() || m_pending_inventories > 0)
-                    set_query(m_query);
-            },
-            Qt::QueuedConnection);
+        _search_again();
     }
     bool signal_enabled(const QString& signal_name) const
     {
@@ -178,6 +168,18 @@ public:
     Qt::DropActions supportedDragActions() const override;
 
 private:
+    void _search_again()
+    {
+        QMetaObject::invokeMethod(
+            this,
+            [this]
+            {
+                m_scores_changed = searching(); // starting again at once, a search would never end while scores come
+                if (!m_scores_changed)
+                    set_query(m_query);
+            },
+            Qt::QueuedConnection);
+    }
     void rebuild();
     // Drops every node pointer held by the model. Must run synchronously
     // while the nodes are still alive (see the removal connections).
