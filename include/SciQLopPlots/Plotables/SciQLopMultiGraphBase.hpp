@@ -138,6 +138,7 @@ public:
     //! row's header changes it too. Holds before the first data, and when the row comes back.
     void set_legend_expanded(bool expanded);
     bool legend_expanded() const;
+    void set_in_legend(bool in_legend) override;
 
     //! Graph-wide styles: every component now and every one created later. A column preset or
     //! a component setter called afterwards still wins for its component.

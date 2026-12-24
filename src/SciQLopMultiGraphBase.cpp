@@ -493,3 +493,10 @@ bool SciQLopMultiGraphBase::legend_expanded() const
     const auto* row = legend_row_of(_multiGraph);
     return row ? row->expanded() : _legend_expanded;
 }
+
+void SciQLopMultiGraphBase::set_in_legend(bool in_legend)
+{
+    SCIQLOP_ON_OWNER_THREAD(set_in_legend(in_legend));
+    _legend_expanded = legend_expanded(); // a click on the row may have changed it
+    SQPQCPAbstractPlottableWrapper::set_in_legend(in_legend);
+}

@@ -29,15 +29,33 @@ def test_an_expanded_row_has_a_line_per_column(qtbot, plot):
     assert graph.legend_expanded() is False and _row_height(plot) == folded
 
 
+def _click_header(plot, lines):
+    rect = plot.legend().row_rect(0)
+    top = rect.center()
+    top.setY(rect.top() + rect.height() // (2 * lines))
+    _click_at(plot, top)
+
+
 def test_a_click_on_the_header_still_folds_it(qtbot, plot):
     graph = _graph(plot)
     graph.set_legend_expanded(True)
     _show(qtbot, plot)
-    rect = plot.legend().row_rect(0)
-    top = rect.center()
-    top.setY(rect.top() + rect.height() // 6)
-    _click_at(plot, top)
+    _click_header(plot, lines=3)
     assert graph.legend_expanded() is False
+
+
+@pytest.mark.parametrize("hide_first", [False, True])
+@pytest.mark.parametrize("expanded", [False, True])
+def test_what_a_click_chose_is_kept_when_the_graph_is_shown_in_the_legend(qtbot, plot, expanded, hide_first):
+    graph = _graph(plot)
+    graph.set_legend_expanded(not expanded)
+    _show(qtbot, plot)
+    _click_header(plot, lines=1 if expanded else 3)
+    assert graph.legend_expanded() is expanded
+    if hide_first:
+        graph.set_in_legend(False)
+    graph.set_in_legend(True)
+    assert graph.legend_expanded() is expanded
 
 
 @pytest.mark.parametrize("expand_while_hidden", [False, True])
