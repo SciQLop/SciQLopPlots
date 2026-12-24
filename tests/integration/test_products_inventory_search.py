@@ -82,10 +82,13 @@ def _nodes(path):
     return ProductsModel.instance().loaded_node_count(path)
 
 
+def _dragged(flat):
+    return [p for p in flat.mimeData([flat.index(r, 0) for r in range(flat.rowCount())]).text().split("\n") if p]
+
+
 def _products(flat, path):
     """{path below the archive: relevance} of the results under `path`."""
-    text = flat.mimeData([flat.index(r, 0) for r in range(flat.rowCount())]).text()
-    paths = [p.split("//") for p in text.split("\n") if p]
+    paths = [p.split("//") for p in _dragged(flat)]
     return {"/".join(p[3:]) for p in paths if p[1] == path[0]}
 
 
@@ -227,6 +230,34 @@ def test_scores_computed_elsewhere(qtbot, mounted, strategy):
                  else {p.split("/", 2)[2] for p in _shown(model) if p.startswith(path[0])})
         assert "MMS1/fpi/ions" in found
         assert ("ACE/fgm/b_gse" in found) == (strategy == ScoreMergeStrategy.Max)
+
+
+def test_scores_pushed_at_any_moment_of_a_search_count(qtbot, mounted):
+    """Products of plugins are searched on this thread, in several rounds; the inventory's in the background."""
+    _, path = mounted
+    model, plugin = ProductsModel.instance(), f"plugin_{uuid.uuid4().hex[:8]}"
+    folder = ProductsModelNode(plugin)
+    for i in range(12000):
+        folder.add_child(ProductsModelNode(f"n{i}", "plugin", {}, ProductsModelNodeType.PARAMETER,
+                                           ParameterType.Scalar))
+    model.add_node([], folder)
+    ours, theirs = " ".join(["root", *path, "cda", "MMS1", "fpi", "ions"]), f"root {plugin} n0"
+    try:
+        for filter_model in (ProductsFlatFilterModel(model), _tree_filter()):
+            filter_model.set_signal_enabled("smart", True)
+            for rounds in range(9):
+                filter_model.set_external_scores("smart", {})
+                _search(qtbot, filter_model, "b_gse")
+                filter_model.set_query(QueryParser.parse("b_gse"))
+                _flush(rounds)
+                filter_model.set_external_scores("smart", {ours: 1.0, theirs: 1.0})
+                _flush(1)
+                qtbot.waitUntil(lambda: not filter_model.searching(), timeout=5000)
+                found = ({"/".join(p.split("//")[1:]) for p in _dragged(filter_model)}
+                         if isinstance(filter_model, ProductsFlatFilterModel) else _shown(filter_model))
+                assert {f"{path[0]}/cda/MMS1/fpi/ions", f"{plugin}/n0"} <= found, rounds
+    finally:
+        model.remove_node([plugin])
 
 
 def test_a_change_where_no_node_exists_updates_the_results(qtbot, mounted):

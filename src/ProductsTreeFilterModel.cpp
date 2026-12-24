@@ -192,6 +192,7 @@ void ProductsTreeFilterModel::start_scoring()
 {
     m_batch_timer->stop();
     ++m_batch_generation;
+    m_scores_changed = false;
 
     m_pending_raw_signals.clear();
     m_pending_signal_maxes.clear();
@@ -247,8 +248,11 @@ void ProductsTreeFilterModel::add_signals(const ProductRef& product, const Produ
 
 void ProductsTreeFilterModel::finish_if_complete()
 {
-    if (!searching())
-        finish_scoring();
+    if (searching())
+        return;
+    finish_scoring();
+    if (m_scores_changed)
+        start_scoring();
 }
 
 // Runs on the UI thread, but bounded to BATCH_SIZE leaves per tick so the

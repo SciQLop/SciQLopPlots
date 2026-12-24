@@ -91,6 +91,7 @@ class ProductsTreeFilterModel : public QSortFilterProxyModel
     int m_batch_generation = 0;
     bool m_structure_changed = false;
     QTimer* m_batch_timer;
+    bool m_scores_changed = false; // since the search in progress began
 
 public:
     ProductsTreeFilterModel(QObject* parent = nullptr);
@@ -105,27 +106,16 @@ public:
     void set_max_score_tiers(int max_tiers);
     int max_score_tiers() const noexcept { return m_max_score_tiers; }
 
+    //! From any thread, at any moment: a search in progress ends, then runs once more with these.
     void set_external_scores(const QString& signal_name, const QHash<QString, QVariant>& scores)
     {
         m_score_signals.set_scores(signal_name, scores);
-        QMetaObject::invokeMethod(
-            this,
-            [this] {
-                if (!m_batch_timer->isActive() || m_pending_inventories > 0)
-                    set_query(m_pending_query);
-            },
-            Qt::QueuedConnection);
+        _search_again();
     }
     void set_signal_enabled(const QString& signal_name, bool enabled)
     {
         m_score_signals.set_signal_enabled(signal_name, enabled);
-        QMetaObject::invokeMethod(
-            this,
-            [this] {
-                if (!m_batch_timer->isActive() || m_pending_inventories > 0)
-                    set_query(m_pending_query);
-            },
-            Qt::QueuedConnection);
+        _search_again();
     }
     bool signal_enabled(const QString& signal_name) const
     {
@@ -171,6 +161,18 @@ protected:
     bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override;
 
 private:
+    void _search_again()
+    {
+        QMetaObject::invokeMethod(
+            this,
+            [this]
+            {
+                m_scores_changed = searching(); // starting again at once, a search would never end while scores come
+                if (!m_scores_changed)
+                    set_query(m_pending_query);
+            },
+            Qt::QueuedConnection);
+    }
     bool filters_match(ProductsModelNode* node, const Query& query) const;
     int free_text_score(ProductsModelNode* node, const Query& query) const;
     void recompute_total_leaf_counts();
