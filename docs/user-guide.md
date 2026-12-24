@@ -1117,6 +1117,18 @@ print(plot.legend().row_labels())                  # ['median', 'min', 'max', 'e
 - `set_in_legend(False)` also holds after a member leaves its group.
 - `legend.row_labels()` and `legend.row_rect(i)` tell what the legend shows and where, for tests.
 
+A graph with several columns is one folded row. Unfold it to show the name and colour of each column, as a click on it does:
+
+```python
+import numpy as np
+from SciQLopPlots import SciQLopPlot
+
+plot = SciQLopPlot()
+x = np.linspace(0, 10, 100)
+field = plot.plot(x, np.column_stack([np.sin(x), np.cos(x)]), labels=["Bx", "By"], name="B")
+field.set_legend_expanded(True)
+```
+
 Place the legend in a corner, at a point, or with its entries side by side:
 
 ```python

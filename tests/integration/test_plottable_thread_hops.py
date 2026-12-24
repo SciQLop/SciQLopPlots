@@ -85,6 +85,8 @@ CASES = {
                                       GraphMarkerShape.Circle),
     "graph.set_column_in_legend": (_lines, lambda o: o.set_column_in_legend(0, False),
                                    lambda o: o.column_in_legend(0), False),
+    "graph.set_legend_expanded": (_lines, lambda o: o.set_legend_expanded(True),
+                                  lambda o: o.legend_expanded(), True),
     "graph.set_color_gradient": (_lines, lambda o: o.set_color_gradient(ColorGradient.Hot),
                                  lambda o: o.color_gradient(), ColorGradient.Hot),
     "histogram.set_bins": (lambda p: p.histogram(np.random.rand(100)),
