@@ -81,3 +81,16 @@ def test_it_can_be_asked_before_the_first_data(qtbot, plot):
     qtbot.waitUntil(lambda: len(graph.components()) == 2, timeout=5000)
     process_events()
     assert graph.legend_expanded() is True and _row_height(plot) > 2 * plot.fontMetrics().height()
+
+
+def test_a_graph_leaves_the_legend_before_its_first_data(qtbot, plot):
+    graph = plot.plot(lambda start, stop: (X, TWO), labels=["a", "b"], name="v")
+    assert plot.legend().row_labels() == ["v"]
+    graph.set_in_legend(False)
+    assert plot.legend().row_labels() == []
+    _show(qtbot, plot)
+    plot.x_axis().set_range(0.0, 19.0)
+    qtbot.waitUntil(lambda: len(graph.components()) == 2, timeout=5000)
+    assert plot.legend().row_labels() == []
+    graph.set_in_legend(True)
+    assert plot.legend().row_labels() == ["v"]

@@ -498,5 +498,7 @@ void SciQLopMultiGraphBase::set_in_legend(bool in_legend)
 {
     SCIQLOP_ON_OWNER_THREAD(set_in_legend(in_legend));
     _legend_expanded = legend_expanded(); // a click on the row may have changed it
+    if (_multiGraph) // it has its row before the first data, thus before any component
+        _multiGraph->setWantsLegend(in_legend);
     SQPQCPAbstractPlottableWrapper::set_in_legend(in_legend);
 }
