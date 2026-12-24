@@ -611,6 +611,52 @@ print("fine")
     assert done.returncode == 0 and "fine" in done.stdout, done.stderr[-2000:]
 
 
+@pytest.mark.parametrize("signal, removed", [("rowsRemoved", [["m", "My", "p1"], ["m", "My", "p2"]]),
+                                             ("rowsInserted", [["m", "My", "p1"], ["m", "My", "p2"]]),
+                                             ("rowsRemoved", [["m"]]), ("rowsInserted", [["m"]])])
+def test_a_slot_removes_nodes_while_the_tree_follows_the_inventory(signal, removed):
+    """In its own process: a crash must not take the suite along."""
+    code = f"""
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from SciQLopPlots import ParameterType, ProductsModel, ProductsModelNode, ProductsModelNodeType
+from speasy_inventory_store import Inventory, NativeStore
+
+def product(name):
+    s = NativeStore(); s.add(None, "", name, "VirtualProduct", "mine", "", {{}}); s.finish()
+    return s
+
+model, inventory, removed = ProductsModel.instance(), Inventory(), {removed!r}
+model.mount_inventory(["m"], inventory, {{}})
+for name in ("p1", "p2"):
+    model.add_node(["m", "My"], ProductsModelNode(name, "plugin", {{}}, ProductsModelNodeType.PARAMETER,
+                                                  ParameterType.Scalar))
+for name in "abcd":
+    inventory.add(["My", name], product(name))
+app.processEvents()
+assert [n.name() for n in ProductsModel.node(["m", "My"]).children_nodes()] == ["p1", "p2", *"abcd"]
+
+def remove(*_):
+    while removed:
+        model.remove_node(removed.pop())
+
+model.{signal}.connect(remove)
+for name in "abc":
+    inventory.remove(["My", name])
+for name in "efg":
+    inventory.add(["My", name], product(name))
+for _ in range(10):
+    app.processEvents()
+assert not removed
+folder = ProductsModel.node(["m", "My"])
+print("fine", folder and [n.name() for n in folder.children_nodes()])
+"""
+    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", code], capture_output=True, text=True, timeout=60,
+                          cwd=tempfile.gettempdir())
+    left = None if removed == [["m"]] else ["d", "e", "f", "g"]
+    assert done.returncode == 0 and done.stdout.strip() == f"fine {left}", done.stderr[-2000:]
+
+
 def test_a_product_published_by_the_inventory_replaces_a_plugin_s(mounted):
     inventory, path = mounted
     ProductsModel.instance().add_node(path, _plugin_product("x"))
