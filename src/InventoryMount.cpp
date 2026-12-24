@@ -25,6 +25,17 @@
 #include <QThread>
 #include <algorithm>
 
+namespace
+{
+using NodePointer = QPointer<ProductsModelNode>;
+
+//! To go through children while slots hear of changes: a slot may remove any node, even the mount's own.
+QList<NodePointer> watched(const QList<ProductsModelNode*>& nodes)
+{
+    return { nodes.begin(), nodes.end() };
+}
+}
+
 InventoryMount::InventoryMount(ProductsModel* model, ProductsModelNode* host, const InventoryDbApi* api,
                                const QMap<QString, QVariant>& folders)
         : QObject(model)
@@ -82,15 +93,21 @@ void InventoryMount::_sync()
     m_search->invalidate();
     if (changes.everything)
         _reconcile_loaded_nodes(m_host);
+    if (!m_host)
+        return;
     for (const auto id : changes.children)
     {
         if (auto* node = _find(id); node && node->m_children_loaded)
             _reconcile(node);
         _sync_visibility_above(id);
+        if (!m_host)
+            return;
     }
     for (const auto id : changes.content)
     {
         _sync_visibility_above(id); // a dataset can load without any parameter
+        if (!m_host)
+            return;
         if (auto* node = m_nodes.value(id))
             m_model->node_data_changed(node, {});
     }
@@ -117,7 +134,7 @@ ProductsModelNode* InventoryMount::host() const
 //! A folder shows once it holds a product, and goes with its last one: so may the folders above it.
 void InventoryMount::_sync_visibility_above(NodeId id)
 {
-    while (id != InventoryConnection::root)
+    while (m_host && id != InventoryConnection::root)
     {
         const auto above = m_inventory->parent(id);
         if (auto* parent = _find(above); parent && parent->m_children_loaded)
@@ -134,12 +151,17 @@ void InventoryMount::_sync_visibility_above(NodeId id)
 //! reading it meanwhile gets the previous one.
 void InventoryMount::_reconcile_loaded_nodes(ProductsModelNode* node)
 {
+    const NodePointer alive(node);
     if (node->m_children_loaded)
     {
         _reconcile(node);
-        for (auto* child : node->loaded_children())
-            if (_is_mine(child))
+        if (!alive)
+            return;
+        for (const auto& child : watched(node->loaded_children()))
+            if (child && _is_mine(child))
                 _reconcile_loaded_nodes(child);
+        if (!alive)
+            return;
     }
     if (_is_mine(node))
     {
@@ -200,7 +222,7 @@ bool InventoryMount::_holds_nodes_of_others(const ProductsModelNode* node) const
 //! a product is replaced, as when it is published again. Returns the folders taken over.
 QList<QPointer<ProductsModelNode>> InventoryMount::_take_over(ProductsModelNode* node, const QList<NodeId>& ids)
 {
-    QHash<QString, ProductsModelNode*> others;
+    QHash<QString, NodePointer> others;
     for (auto* child : node->loaded_children())
         if (child->m_mount == nullptr)
             others.insert(child->name(), child);
@@ -210,8 +232,9 @@ QList<QPointer<ProductsModelNode>> InventoryMount::_take_over(ProductsModelNode*
     for (const auto id : ids)
     {
         // take: two siblings may show one name, and only the first gets the node.
-        auto* child = m_nodes.contains(id) ? nullptr : others.take(inventory_rules::shown_name(*m_inventory, id));
-        if (child == nullptr)
+        const auto child = m_nodes.contains(id) ? NodePointer {}
+                                                : others.take(inventory_rules::shown_name(*m_inventory, id));
+        if (!child)
             continue;
         if (child->node_type() == ProductsModelNodeType::FOLDER && _node_type(id) == ProductsModelNodeType::FOLDER)
         {
@@ -223,6 +246,8 @@ QList<QPointer<ProductsModelNode>> InventoryMount::_take_over(ProductsModelNode*
         }
         else
             m_model->_remove_child(node, node->child_row(child));
+        if (!m_host)
+            break;
     }
     return taken;
 }
@@ -230,12 +255,12 @@ QList<QPointer<ProductsModelNode>> InventoryMount::_take_over(ProductsModelNode*
 //! The inventory has no such folder anymore, but others have nodes in it: it stays, as one of theirs.
 void InventoryMount::_leave_to_others(ProductsModelNode* folder)
 {
-    for (int row = folder->children_count() - 1; row >= 0; --row)
-    {
-        auto* child = folder->child(row);
-        if (_is_mine(child))
+    const NodePointer alive(folder);
+    for (const auto& child : watched(folder->loaded_children()))
+        if (child && _is_mine(child))
             _drop(folder, child);
-    }
+    if (!alive || !m_host)
+        return;
     folder->metadata(); // read before the inventory is out of reach
     const QMutexLocker lock(&content_mutex);
     m_nodes.remove(folder->m_inventory_id);
@@ -257,11 +282,17 @@ void InventoryMount::_reconcile(ProductsModelNode* node)
     const auto ids = inventory_rules::visible_children(*m_inventory, node->m_inventory_id);
     const QSet<NodeId> wanted(ids.begin(), ids.end());
     const auto moved = _follow_namesakes(node, ids);
+    const NodePointer alive(node);
     const auto taken = _take_over(node, ids);
-
-    for (int row = node->children_count() - 1; row >= 0; --row)
-        if (auto* child = node->child(row); _is_mine(child) && !wanted.contains(child->m_inventory_id))
+    if (!alive)
+        return;
+    auto children = watched(node->loaded_children());
+    std::reverse(children.begin(), children.end()); // the rows after a removed one are renumbered
+    for (const auto& child : children)
+        if (child && _is_mine(child) && !wanted.contains(child->m_inventory_id))
             _drop(node, child);
+    if (!alive || !m_host)
+        return;
 
     int row = 0;
     while (row < node->children_count() && !_is_mine(node->child(row)))
@@ -278,6 +309,8 @@ void InventoryMount::_reconcile(ProductsModelNode* node)
         if (auto* existing = m_nodes.value(id))
         {
             insert_missing();
+            if (!alive || !m_host)
+                return;
             row = node->child_row(existing) + 1;
         }
         else
@@ -285,7 +318,6 @@ void InventoryMount::_reconcile(ProductsModelNode* node)
     }
     insert_missing();
 
-    // Slots told about the rows above may have removed some.
     for (const auto& child : moved)
         if (child)
             _reconcile_loaded_nodes(child);
