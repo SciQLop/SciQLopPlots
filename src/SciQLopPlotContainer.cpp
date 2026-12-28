@@ -60,7 +60,11 @@ void SciQLopPlotContainer::insertWidget(int index, QWidget* widget)
     // A panel inside itself, or inside a panel it holds, is a widget cycle: Qt loops on it.
     if (widget == this || widget->isAncestorOf(this))
         throw std::invalid_argument("insert: a panel can't hold itself or a panel that holds it");
+    const bool added = indexOf(widget) == -1;
+    const auto previous = sizes();
     QSplitter::insertWidget(index, widget);
+    if (added)
+        give_fair_share(widget, previous);
     if (auto* plot = qobject_cast<SciQLopPlotInterface*>(widget))
     {
         if (plot->color_palette().empty())
@@ -324,6 +328,41 @@ void SciQLopPlotContainer::set_widget_height(QWidget* widget, int height)
     QList<int> natural(heights.size(), 0), weights(heights);
     natural[i] = height;
     weights[i] = 0;
+    setSizes(distribute(total, natural, weights));
+}
+
+// Once sizes were set (a timeline's natural height, a dragged separator), QSplitter gives a new
+// widget its minimum only. Here it gets the mean size of the others, which keep their proportions.
+// \a previous are the sizes before it came: QSplitter has already squeezed the others for it.
+void SciQLopPlotContainer::give_fair_share(QWidget* added, QList<int> previous)
+{
+    const int position = indexOf(added);
+    const int total = std::accumulate(previous.cbegin(), previous.cend(), 0);
+    if (position < 0 || total == 0 || previous.size() != QSplitter::count() - 1)
+        return;
+    previous.insert(position, 0);
+    const auto stretch = [this](int i)
+    { return std::max(1, int(widget(i)->sizePolicy().verticalStretch())); };
+    QList<int> natural(previous.size(), 0), weights(previous.size(), 0);
+    int shared = 0, stretches = 0;
+    for (int i = 0; i < previous.size(); ++i)
+    {
+        if (i == position)
+            continue;
+        if (keeps_natural_height(widget(i)))
+            natural[i] = previous[i];
+        else
+        {
+            shared += weights[i] = previous[i];
+            stretches += stretch(i);
+        }
+    }
+    // Timelines alone filled the panel for want of a plot: they go back to their natural height.
+    if (shared == 0)
+        for (int i = 0; i < previous.size(); ++i)
+            if (natural[i] > 0)
+                natural[i] = widget(i)->sizeHint().height();
+    weights[position] = shared == 0 ? 1 : std::max(1, shared * stretch(position) / stretches);
     setSizes(distribute(total, natural, weights));
 }
 
