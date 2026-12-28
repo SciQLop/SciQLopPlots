@@ -15,6 +15,7 @@ from conftest import canvas_of, plots_of, process_events, record, scoped_host
 L = Qt.MouseButton.LeftButton
 RB = Qt.MouseButton.RightButton
 NONE = Qt.MouseButton.NoButton
+CLICK_TOLERANCE = 3  # pixels: up to there a press and release is a click, past it a drag
 
 
 @pytest.fixture(params=["plot", "panel"])
@@ -105,22 +106,42 @@ def test_a_right_drag_never_moves_a_span(span, canvas):
 
 # --- the drag threshold -----------------------------------------------------------------------
 
-def test_a_jitter_under_the_drag_distance_leaves_the_range_bit_identical(span, canvas):
+def test_a_jitter_within_the_click_tolerance_leaves_the_range_bit_identical(span, canvas):
     seen = record(span.range_changed)
     p = centre(canvas)
     press(canvas, p)
     move(canvas, moved(p, 2))
-    move(canvas, moved(p, QApplication.startDragDistance() - 1))
+    move(canvas, moved(p, CLICK_TOLERANCE))
     release(canvas, moved(p, 2))
     assert (span.range(), seen) == (R(2.0, 8.0), [])
 
 
-def test_a_jitter_under_the_drag_distance_still_selects(span, canvas):
+def test_a_jitter_within_the_click_tolerance_still_selects(span, canvas):
     p = centre(canvas)
     press(canvas, p)
-    move(canvas, moved(p, QApplication.startDragDistance() - 1))
-    release(canvas, moved(p, QApplication.startDragDistance() - 1))
+    move(canvas, moved(p, CLICK_TOLERANCE))
+    release(canvas, moved(p, CLICK_TOLERANCE))
     assert span.selected()
+
+
+def test_a_drag_of_a_few_pixels_moves_the_span_by_as_much(span, canvas, host):
+    """Small corrections were ignored under the platform's drag distance: 10 pixels, minutes of data."""
+    p = centre(canvas)
+    press(canvas, p)
+    for dx in range(1, 6):
+        move(canvas, moved(p, dx))
+    release(canvas, moved(p, 5))
+    plot = plots_of(host)[0]
+    assert math.isclose(span.range()[0] - 2.0, plot.key_at_pixel(405) - plot.key_at_pixel(400), rel_tol=1e-6)
+
+
+def test_a_drag_that_comes_back_to_the_press_restores_the_range(span, canvas):
+    p = centre(canvas)
+    press(canvas, p)
+    for dx in (2, 5, 8, 5, 2, 0):
+        move(canvas, moved(p, dx))
+    release(canvas, p)
+    assert (span.range()[0], span.range()[1]) == pytest.approx((2.0, 8.0))
 
 
 def test_a_real_drag_moves_the_span_by_the_whole_mouse_delta(span, canvas, host):
@@ -138,7 +159,7 @@ def test_a_real_drag_moves_the_span_by_the_whole_mouse_delta(span, canvas, host)
     assert axis == plots_of(host)[0].x_axis().range()
 
 
-def test_an_edge_resize_waits_for_the_drag_distance_too(span, canvas, host):
+def test_an_edge_resize_waits_for_the_click_tolerance_too(span, canvas, host):
     plot = plots_of(host)[0]
     x = round(canvas.mapFrom(plot, QPointF(pixel_of(plot, 2.0), 0)).x())
     p = QPoint(x, canvas.height() // 2)
@@ -159,6 +180,22 @@ def pixel_of(plot, key):
         else:
             hi = mid
     return (lo + hi) / 2
+
+
+# --- the crosshair during a drag --------------------------------------------------------------
+
+@pytest.mark.parametrize("key", [2.0, 5.0], ids=["resize", "move"])
+def test_the_crosshair_follows_the_mouse_during_a_drag(span, canvas, host, qtbot, key):
+    plot = plots_of(host)[0]
+    plot.set_crosshair_enabled(True)
+    p = QPoint(round(canvas.mapFrom(plot, QPointF(pixel_of(plot, key), 0)).x()), canvas.height() // 2)
+    press(canvas, p)
+    for dx in (20, 40):
+        qtbot.wait(20)  # hover updates are limited to 60 a second
+        move(canvas, moved(p, dx))
+        under_the_mouse = plot.key_at_pixel(canvas.mapTo(plot, moved(p, dx)).x())
+        assert plot.crosshair_key() == pytest.approx(under_the_mouse)
+    release(canvas, moved(p, 40))
 
 
 # --- a lost release ends the drag -------------------------------------------------------------
@@ -244,12 +281,12 @@ def test_a_click_emits_clicked_once_in_plot_coordinates(span, canvas, host):
     assert pos == QPointF(canvas.mapTo(plot, p))
 
 
-def test_a_jitter_under_the_drag_distance_is_a_click(span, canvas):
+def test_a_jitter_within_the_click_tolerance_is_a_click(span, canvas):
     seen = clicks(span)
     p = centre(canvas)
     press(canvas, p)
-    move(canvas, moved(p, QApplication.startDragDistance() - 1))
-    release(canvas, moved(p, QApplication.startDragDistance() - 1))
+    move(canvas, moved(p, CLICK_TOLERANCE))
+    release(canvas, moved(p, CLICK_TOLERANCE))
     assert len(seen) == 1
 
 
