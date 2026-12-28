@@ -37,6 +37,9 @@ class SciQLopLineGraph : public SciQLopMultiGraphBase
     Q_OBJECT
 
     std::shared_ptr<const std::vector<double>> _color_values;
+    //! _color_values for the samples as they are drawn, by increasing x.
+    std::shared_ptr<const std::vector<double>> drawn_color_values() const;
+
     //! What _color_values was made from, handed back as is by color_data().
     SciQLopPyBuffer _color_buffer;
     //! Only a gradient given explicitly: without one, the plot's gradient wins.

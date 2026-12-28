@@ -54,7 +54,7 @@ void SciQLopLineGraph::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
     if (!self || !_color_values)
         return;
     // Same size rule as QCPMultiGraph::setDataSource, which drops its copy on its own.
-    if (_color_values->size() != _x.flat_size())
+    if (_color_values->size() != _given_x.flat_size())
     {
         _color_values.reset();
         _color_buffer = {};
@@ -64,7 +64,7 @@ void SciQLopLineGraph::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
     // Staging a new source drops the values parked for the previous staged one:
     // hand the kept values over again (same buffer, no copy).
     if (_multiGraph)
-        _multiGraph->setColorValues(_color_values);
+        _multiGraph->setColorValues(drawn_color_values());
 }
 
 void SciQLopLineGraph::_set_visible(bool visible)
@@ -101,12 +101,23 @@ void SciQLopLineGraph::apply_color_values(const SciQLopPyBuffer& values)
     push_color_values();
 }
 
+std::shared_ptr<const std::vector<double>> SciQLopLineGraph::drawn_color_values() const
+{
+    if (!_color_values || !_order || _color_values->size() != _given_x.flat_size())
+        return _color_values;
+    std::vector<double> values;
+    values.reserve(_order->size());
+    for (const std::size_t i : *_order)
+        values.push_back((*_color_values)[i]);
+    return std::make_shared<const std::vector<double>>(std::move(values));
+}
+
 void SciQLopLineGraph::push_color_values()
 {
     if (_multiGraph)
     {
         if (_color_values)
-            _multiGraph->setColorValues(_color_values);
+            _multiGraph->setColorValues(drawn_color_values());
         else
             _multiGraph->clearColorValues();
     }
@@ -116,7 +127,7 @@ void SciQLopLineGraph::push_color_values()
 void SciQLopLineGraph::set_color_data(SciQLopPyBuffer values, ::ColorGradient gradient)
 {
     SCIQLOP_ON_OWNER_THREAD(set_color_data(values, gradient));
-    check_color_length(values, _x.is_valid() ? _x.flat_size() : 0);
+    check_color_length(values, _given_x.is_valid() ? _given_x.flat_size() : 0);
     _gradient_preset = gradient;
     _color_gradient = QCPColorGradient(to_qcp(gradient));
     // apply_color_values' replot slot may delete this graph.
