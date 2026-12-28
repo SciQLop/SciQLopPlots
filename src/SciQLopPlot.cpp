@@ -344,18 +344,14 @@ void SciQLopPlot::mousePressEvent(QMouseEvent* event)
 
 void SciQLopPlot::mouseMoveEvent(QMouseEvent* event)
 {
-    if (event->buttons() != Qt::NoButton)
-    {
-        QCustomPlot::mouseMoveEvent(event);
-        return;
-    }
     QCustomPlot::mouseMoveEvent(event);
     // Throttle hover updates — plottableAt + itemAt + selectTest + overlay
     // replot are expensive at 1000+ Hz.  60 Hz is plenty for a tooltip.
     if (m_hover_throttle_timer.isValid() && m_hover_throttle_timer.elapsed() < 16)
         return;
     m_hover_throttle_timer.start();
-    _update_mouse_cursor(event);
+    if (event->buttons() == Qt::NoButton)
+        _update_mouse_cursor(event);
     m_crosshair->update_at_pixel(event->pos());
     if (!std::isnan(m_crosshair->current_key()))
         emit hover_x_changed(m_crosshair->current_key());
