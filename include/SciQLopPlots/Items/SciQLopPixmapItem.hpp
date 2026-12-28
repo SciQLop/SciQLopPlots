@@ -44,7 +44,12 @@ public:
                       bool movable = false, Coordinates coordinates = Coordinates::Pixels)
             : impl::SciQLopPlotItem<QCPItemPixmap> { plot }
     {
-        this->setPixmap(pixmap);
+        // The rectangle gives the size, not the image's own resolution: a high-DPI ratio would
+        // count twice in getFinalRect.
+        auto image = pixmap;
+        image.setDevicePixelRatio(1.);
+        this->setPixmap(image);
+        this->setScaled(true, Qt::IgnoreAspectRatio);
         // setType before setCoords: setType retains the pixel position computed
         // under the current type, so coords set first (default plot-coords) then
         // switched would be converted off-screen. Matches EllipseItem/TextItem
@@ -70,6 +75,10 @@ public:
 
     virtual void move(double dx, double dy) override;
 
+protected:
+    void draw(QCPPainter* painter) override;
+
+public:
 #ifdef BINDINGS_H
 #define Q_SIGNAL
 signals:
