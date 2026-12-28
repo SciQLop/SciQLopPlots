@@ -164,11 +164,13 @@ An unknown keyword raises `TypeError` and names the kind that owns the keywords.
 | `x, y` with `y` of shape `(n,)` or `(n, k)` | line graph, `k` lines | `GraphType.Line` (default) |
 | `x, y` | markers only | `GraphType.Scatter` |
 | `x, y, z` | colour map (spectrogram) | `GraphType.ColorMap` (implied) |
-| `x, y` where `x` is not sorted (orbits, hodograms) | parametric curve | `GraphType.ParametricCurve` |
+| `x, y` joined in the order they come (orbits, hodograms) | parametric curve | `GraphType.ParametricCurve` |
 | `x, y` with `y` of shape `(n, k)` | `k` stacked traces | `GraphType.Waterfall` |
 | `x, y` scatter points | 2-D histogram | `GraphType.Histogram2D` |
 
 `x` must be `float64`. Values (`y`, `z`) can be any numeric dtype: `float32`, integers, etc. They are read in place, without a copy.
+
+Lines and scatters draw their points by increasing `x`. If `x` comes in another order, the graph sorts a copy, and leaves out the points whose `x` is NaN; `graph.data()` still gives back your arrays, and colour values go with your samples in the order you gave them. To join the points in the order they come, use a parametric curve.
 
 ### Lines
 
@@ -966,7 +968,7 @@ QShortcut(QKeySequence("Escape"), plot, plot.deselect_all)
 - `rescale_hovered_or_selected_axes()` fits the axis under the mouse, else the selected axes, else all of them. `plot.freeze_axis(axis)` keeps an axis out of it.
 - `toggle_log_scale_hovered_or_selected_axes()` switches the same axes between linear and log.
 - `toggle_selected_objects_visibility()` hides or shows what is selected.
-- `panel.organize_plots()` evens out the plots' heights. `panel.set_plot_stretch(plot, n)` makes one plot `n` times taller than the others.
+- `panel.organize_plots()` evens out the plots' heights. A plot added later gets the mean height of the others, and they keep their proportions. `panel.set_plot_stretch(plot, n)` makes one plot `n` times taller than the others.
 
 ## Colours, names and themes
 
@@ -1086,7 +1088,7 @@ other.visible_changed.connect(graph.set_visible)   # setters stay, for connect
 
 ## Legends
 
-Every graph gets a legend row. Two calls keep a busy legend short.
+Every graph gets a legend row. A parametric curve gets one per column, named after its `labels`, or after its name when it has none (`B[0]`, `B[1]`). Two calls keep a busy legend short.
 
 A group shows several plottables as one row, under its own name. Double-clicking the row hides or shows them all:
 
@@ -1217,7 +1219,7 @@ note = plot.text("peak", QPointF(1.57, 1.0), coordinates=Coordinates.Data)
 - The mouse moves or resizes a span only while the left button is held, and only once it has moved more than 3 pixels from the press: a shaky click leaves the range untouched. The span then catches up with the mouse. A right-click never drags. `span.clicked(pos, button)` fires for a press and release that did not drag (any button, read-only spans too), with `pos` in the clicked plot's widget coordinates, ready for `plot.key_at_pixel(pos.x())` or a menu at `plot.mapToGlobal(pos)`. A panel span's `clicked` does not say which plot was clicked: use `QCursor.pos()` for a menu there.
 - A span also has `borders_color()`, `line_width()` and `line_style()`, with `set_` methods: they style the border, while `color()` is the fill. `span.pixel_value_range()` raises `ValueError` on a span that doesn't bound the value axis (and `pixel_key_range()` on one that doesn't bound the key axis); `pixel_range()` raises on a rectangular span.
 - A span created through a `MultiPlotsVSpanCollection` is hidden while its range is outside the panel's time range, so `span.visible()` reads `False` until the range comes back. A span you hid yourself stays hidden when it returns.
-- The other factories are `plot.ellipse(rect)`, `plot.pixmap(pixmap, rect)` and `plot.curved_line(start, stop)`. `plot.rectangular_span(key_range, value_range)` still works but is deprecated: use `plot.span(key_range=..., value_range=...)`.
+- The other factories are `plot.ellipse(rect)`, `plot.pixmap(pixmap, rect)` and `plot.curved_line(start, stop)`. A pixmap is stretched to fill `rect`, and always drawn the right way up. `plot.rectangular_span(key_range, value_range)` still works but is deprecated: use `plot.span(key_range=..., value_range=...)`.
 - The plot owns what its factories return. `plot.remove(item)` deletes one now. It raises `ValueError` for an object of another plot, for a panel-wide span or line (that one goes through `panel.remove`), for one plot's part of a panel-wide span or line, and for `None`, and `TypeError` for the legend or a graph component. `panel.remove(span_or_line)` deletes a panel-wide span or line and its parts now. `panel.remove(plot)` deletes the plot later, like `remove_plot`. `plot.clear()` removes everything `remove` takes, at once: graphs, groups, items, lines and spans. Axes, the legend and the parts of panel-wide objects stay.
 - Text, ellipse and pixmap items have `selected()` / `set_selected()` and `name()` / `set_name()` too. Text, pixmap and curved-line tooltips work. Text, ellipse and pixmap items are read-only (not draggable) unless made with `read_only=False` or switched with `set_read_only(False)`, like spans and lines.
 
