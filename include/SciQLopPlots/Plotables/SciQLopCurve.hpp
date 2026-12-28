@@ -67,6 +67,10 @@ private:
     void create_resampler(const QStringList& labels);
     void create_graphs(const QStringList& labels);
     void _sync_component_count(int count);
+    //! The labels of the columns nobody labelled follow the curve's name: each one is a legend row.
+    void _follow_name(const QStringList& previous);
+    //! The name those labels are made from; empty until set_name.
+    QString _name_in_labels;
 
     inline QCPCurve* line(std::size_t index) const
     {
@@ -85,6 +89,7 @@ private:
 
 protected:
     void _set_visible(bool visible) override;
+    void _named(const QString& name) override;
 
 public:
     explicit SciQLopCurve(QCustomPlot* parent, SciQLopPlotAxis* keyAxis, SciQLopPlotAxis* valueAxis,

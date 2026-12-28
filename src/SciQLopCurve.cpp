@@ -256,10 +256,31 @@ void SciQLopCurve::set_y_axis(SciQLopPlotAxisInterface* axis) noexcept
     });
 }
 
+void SciQLopCurve::_named(const QString& name)
+{
+    SQPQCPAbstractPlottableWrapper::_named(name);
+    const auto previous = labels_from_name(_name_in_labels, m_components.size());
+    _name_in_labels = name;
+    _follow_name(previous);
+}
+
+void SciQLopCurve::_follow_name(const QStringList& previous)
+{
+    const auto current = labels();
+    const auto derived = labels_from_name(_name_in_labels, current.size());
+    auto wanted = current;
+    for (qsizetype i = 0; i < current.size(); ++i)
+        if (current[i].isEmpty() || current[i] == previous.value(i))
+            wanted[i] = derived[i];
+    if (wanted != current)
+        set_labels(wanted);
+}
+
 void SciQLopCurve::_sync_component_count(int count)
 {
     if (static_cast<int>(plottable_count()) == count)
         return;
+    const auto previous = labels_from_name(_name_in_labels, m_components.size());
 
     // Fewer columns than last time: a stale wrapper would keep drawing the
     // previous batch's curve.
@@ -278,7 +299,11 @@ void SciQLopCurve::_sync_component_count(int count)
             connect(p, &QCPAbstractPlottable::busyChanged, this,
                     &SciQLopPlottableInterface::busy_changed, Qt::UniqueConnection);
 
-    Q_EMIT this->component_list_changed();
+    // A labels slot may delete this curve.
+    const QPointer self(this);
+    _follow_name(previous);
+    if (self)
+        Q_EMIT this->component_list_changed();
 }
 
 void SciQLopCurve::create_graphs(const QStringList& labels)

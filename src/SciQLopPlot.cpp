@@ -959,13 +959,7 @@ void SciQLopPlot::_apply_component_labels(SciQLopGraphInterface* plottable,
     const QString base = plottable->name();
     if (base.isEmpty())
         return;
-    QStringList derived;
-    if (count == 1)
-        derived << base;
-    else
-        for (int i = 0; i < count; ++i)
-            derived << QStringLiteral("%1[%2]").arg(base).arg(i);
-    plottable->set_labels(derived);
+    plottable->set_labels(labels_from_name(base, count));
 }
 
 SciQLopPlot::SciQLopPlot(QWidget* parent) : SciQLopPlotInterface(parent)
