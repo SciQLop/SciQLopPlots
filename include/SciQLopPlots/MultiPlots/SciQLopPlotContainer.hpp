@@ -205,6 +205,7 @@ public:
     void organize_plots();
     //! Gives \a widget \a height pixels, taken from or given to the others in proportion.
     void set_widget_height(QWidget* widget, int height);
+    void give_fair_share(QWidget* added, QList<int> previous);
 
     inline virtual QList<QColor> color_palette() const noexcept override { return _color_palette; }
 
