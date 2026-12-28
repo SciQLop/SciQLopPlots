@@ -26,6 +26,21 @@
 #include "SciQLopPlots/Plotables/SciQLopGraphInterface.hpp"
 #include "SciQLopPlots/SciQLopPlotInterface.hpp"
 
+#ifndef BINDINGS_H
+//! Column names made from a graph's name: "B" for one column, "B[0]", "B[1]" for several.
+inline QStringList labels_from_name(const QString& name, qsizetype count)
+{
+    if (name.isEmpty())
+        return QStringList(count, QString());
+    if (count == 1)
+        return { name };
+    QStringList labels;
+    for (qsizetype i = 0; i < count; ++i)
+        labels << QStringLiteral("%1[%2]").arg(name).arg(i);
+    return labels;
+}
+#endif
+
 class SQPQCPAbstractPlottableWrapper : public SciQLopGraphInterface
 {
     Q_OBJECT
