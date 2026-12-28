@@ -8,6 +8,7 @@
 #include "SciQLopPlots/ThreadGuard.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <datasource/row-major-multi-datasource.h>
 #include <datasource/soa-multi-datasource.h>
 #include <vector>
@@ -211,6 +212,45 @@ void SciQLopMultiGraphBase::sync_components()
     }
 }
 
+namespace
+{
+//! The samples by increasing x, those without one (NaN) left out; none when \a x is sorted already.
+//! The data sources and collect_visible_values binary-search it.
+std::optional<std::vector<std::size_t>> drawing_order(const SciQLopPyBuffer& x)
+{
+    const std::span keys(static_cast<const double*>(x.raw_data()), x.flat_size());
+    const auto goes_back = [](double a, double b) { return !(a <= b); };
+    if (std::ranges::adjacent_find(keys, goes_back) == keys.end())
+        return std::nullopt;
+    std::vector<std::size_t> order;
+    order.reserve(keys.size());
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        if (!std::isnan(keys[i]))
+            order.push_back(i);
+    std::ranges::stable_sort(order, {}, [keys](std::size_t i) { return keys[i]; });
+    return order;
+}
+
+//! The rows of \a buffer (one per sample) in this order, stored row after row.
+SciQLopPyBuffer rows_in_order(const SciQLopPyBuffer& buffer, const std::vector<std::size_t>& order)
+{
+    const std::size_t rows = buffer.size(0);
+    const std::size_t columns = buffer.ndim() == 1 ? 1 : buffer.size(1);
+    const std::size_t item = buffer.item_size();
+    const bool row_major = buffer.ndim() == 1 || buffer.row_major();
+    const auto* from = static_cast<const unsigned char*>(buffer.raw_data());
+    std::vector<unsigned char> bytes(order.size() * columns * item);
+    auto* to = bytes.data();
+    for (const std::size_t row : order)
+        for (std::size_t column = 0; column < columns; ++column, to += item)
+            std::memcpy(to, from + (row_major ? row * columns + column : column * rows + row) * item,
+                        item);
+    auto shape = buffer.shape();
+    shape[0] = order.size();
+    return { std::move(bytes), buffer.format_code(), item, std::move(shape) };
+}
+}
+
 void SciQLopMultiGraphBase::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
 {
     PROFILE_HERE_N("setdata.multigraph");
@@ -229,12 +269,15 @@ void SciQLopMultiGraphBase::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
     // Off the GUI thread the components it builds would be cross-thread children: hop there.
     SCIQLOP_ON_OWNER_THREAD(set_data(x, y));
 
-    _x = x;
-    _y = y;
+    _given_x = x;
+    _given_y = y;
+    _order = drawing_order(x);
+    _x = _order ? rows_in_order(x, *_order) : x;
+    _y = _order ? rows_in_order(y, *_order) : y;
 
     // Every step below may reach a slot that deletes this graph.
     const QPointer<SciQLopMultiGraphBase> self(this);
-    build_data_source(x, y);
+    build_data_source(_x, _y);
     if (!self)
         return;
     sync_components();
@@ -243,7 +286,7 @@ void SciQLopMultiGraphBase::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
     Q_EMIT this->replot();
     if (!self)
         return;
-    check_first_data(static_cast<int>(x.flat_size()));
+    check_first_data(static_cast<int>(_x.flat_size()));
     if (!self)
         return;
     Q_EMIT data_changed(x, y);
@@ -253,7 +296,7 @@ void SciQLopMultiGraphBase::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
 
 QList<SciQLopPyBuffer> SciQLopMultiGraphBase::data() const noexcept
 {
-    return {_x, _y};
+    return {_given_x, _given_y};
 }
 
 void SciQLopMultiGraphBase::collect_visible_values(const SciQLopPlotRange& visible_key_range,
@@ -273,7 +316,7 @@ void SciQLopMultiGraphBase::collect_visible_values(const SciQLopPlotRange& visib
     const std::size_t k = (_y.ndim() == 1) ? 1 : _y.shape()[1];
     const bool row_major = (_y.ndim() == 1) || _y.row_major();
 
-    // x is sorted (the NeoQCP data sources binary-search the same keys):
+    // _x is sorted (drawing_order):
     // bound the scan to the visible window and reserve only what it can hold —
     // a full-dataset reserve allocated hundreds of MB when zoomed far in.
     const std::size_t i0 = std::lower_bound(xs, xs + n, x_lo) - xs;

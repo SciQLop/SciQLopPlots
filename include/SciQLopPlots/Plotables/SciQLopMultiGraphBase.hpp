@@ -29,13 +29,18 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <vector>
 
 class SciQLopMultiGraphBase : public SQPQCPAbstractPlottableWrapper
 {
     Q_OBJECT
 protected:
     QCPMultiGraph* _multiGraph = nullptr;
+    //! What is drawn: the given samples, by increasing x.
     SciQLopPyBuffer _x, _y;
+    SciQLopPyBuffer _given_x, _given_y;
+    //! Which given sample each drawn one is, when they were not given by increasing x.
+    std::optional<std::vector<std::size_t>> _order;
     QStringList _pendingLabels;
     SciQLopPlotAxis* _keyAxis = nullptr;
     SciQLopPlotAxis* _valueAxis = nullptr;

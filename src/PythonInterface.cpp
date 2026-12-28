@@ -428,10 +428,25 @@ struct _PyBuffer_impl
     std::vector<std::size_t> shape;
     bool is_valid = false;
     bool is_row_major = true;
+    std::vector<unsigned char> owned_bytes; // with no Python object: buffer points into them
+    char owned_format[2] = { 0, 0 };
 
     _PyBuffer_impl() = default;
 
     explicit _PyBuffer_impl(PyObject* obj) { this->init_buffer(obj); }
+
+    _PyBuffer_impl(std::vector<unsigned char> bytes, char format, std::size_t item_size,
+                   std::vector<std::size_t> shape)
+            : shape(std::move(shape))
+            , is_valid(true)
+            , owned_bytes(std::move(bytes))
+            , owned_format { format, 0 }
+    {
+        this->buffer.buf = this->owned_bytes.data();
+        this->buffer.len = static_cast<Py_ssize_t>(this->owned_bytes.size());
+        this->buffer.itemsize = static_cast<Py_ssize_t>(item_size);
+        this->buffer.format = this->owned_format;
+    }
 
     ~_PyBuffer_impl() { this->release(); }
 
@@ -543,7 +558,7 @@ struct _PyBuffer_impl
 
     inline void release()
     {
-        if (this->is_valid)
+        if (this->is_valid && this->buffer.obj != nullptr)
         {
             _enqueue_buffer_release(this->buffer);
             this->is_valid = false;
@@ -572,6 +587,13 @@ SciQLopPyBuffer::SciQLopPyBuffer(SciQLopPyBuffer&& other) noexcept
 SciQLopPyBuffer::SciQLopPyBuffer(PyObject* obj)
 {
     this->_impl = std::shared_ptr<_PyBuffer_impl>(new _PyBuffer_impl(obj));
+}
+
+SciQLopPyBuffer::SciQLopPyBuffer(std::vector<unsigned char> bytes, char format,
+                                 std::size_t item_size, std::vector<std::size_t> shape)
+        : _impl(std::make_shared<_PyBuffer_impl>(std::move(bytes), format, item_size,
+                                                 std::move(shape)))
+{
 }
 
 SciQLopPyBuffer::~SciQLopPyBuffer() { }
