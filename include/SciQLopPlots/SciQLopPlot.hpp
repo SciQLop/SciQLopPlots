@@ -655,9 +655,24 @@ private:
     template <typename Sender, typename Signal, typename Wanted>
     void _fit_on(Sender* sender, Signal signal, Wanted wanted, bool first_fit = false);
     CallerRanges _caller_ranges() const;
+    static CallerRanges _ranges_of(const QList<SciQLopPlotAxisInterface*>& axes);
     //! Fits once every graph shows its latest batch: NeoQCP stages new data on a rendered
     //! graph and swaps it in later, and a rescale before that fits the data being replaced.
     void _fit_once_data_shown(PendingFit fit);
+    void _run_waiting_fits();
+    //! Draws the graphs that have all their data as not busy while it lives.
+    class Undimmed
+    {
+        QList<QPointer<QCPAbstractPlottable>> m_plottables;
+
+    public:
+        Undimmed() = default;
+        Undimmed(Undimmed&&) = default;
+        ~Undimmed();
+        void show(const QList<QCPAbstractPlottable*>& plottables);
+    };
+    //! An image saved now holds the samples still being sorted, in the view that fits them.
+    [[nodiscard]] Undimmed _ready_for_export();
     void _fit(const PendingFit& fit);
     //! Fits the axes the caller left alone. True when the batch got fitted, by this fit or by
     //! one run since its announcement (which saw it too).

@@ -170,7 +170,7 @@ An unknown keyword raises `TypeError` and names the kind that owns the keywords.
 
 `x` must be `float64`. Values (`y`, `z`) can be any numeric dtype: `float32`, integers, etc. They are read in place, without a copy.
 
-Lines and scatters draw their points by increasing `x`. If `x` comes in another order, the graph sorts a copy, and leaves out the points whose `x` is NaN; `graph.data()` still gives back your arrays, and colour values go with your samples in the order you gave them. To join the points in the order they come, use a parametric curve.
+Lines and scatters draw their points by increasing `x`. If `x` comes in another order, the graph sorts a copy, and leaves out the points whose `x` is NaN; `graph.data()` still gives back your arrays, and colour values go with your samples in the order you gave them. Large arrays are sorted in the background: the window stays usable, and the graph is busy (`graph.busy()`) until the points show. To join the points in the order they come, use a parametric curve.
 
 ### Lines
 

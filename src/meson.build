@@ -173,6 +173,7 @@ sciqlopplots_sources = files(
     'SpanTargets.cpp',
     'SciQLopLineGraph.cpp',
     'SciQLopMultiGraphBase.cpp',
+    'SampleSort.cpp',
     'SciQLopWaterfallGraph.cpp',
     'SciQLopTimeColoredCurve.cpp',
     'ColorScaleController.cpp',

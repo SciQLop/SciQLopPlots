@@ -20,6 +20,7 @@
 -- Mail : alexis.jeandet@member.fsf.org
 ----------------------------------------------------------------------------*/
 #pragma once
+#include "SciQLopPlots/Plotables/SampleSort.hpp"
 #include "SciQLopPlots/ThreadGuard.hpp"
 #include "SciQLopPlots/Plotables/QCPAbstractPlottableWrapper.hpp"
 #include "SciQLopPlots/Python/PythonInterface.hpp"
@@ -39,8 +40,9 @@ protected:
     //! What is drawn: the given samples, by increasing x.
     SciQLopPyBuffer _x, _y;
     SciQLopPyBuffer _given_x, _given_y;
-    //! Which given sample each drawn one is, when they were not given by increasing x.
-    std::optional<std::vector<std::size_t>> _order;
+    //! The colours of the samples drawn, or being sorted.
+    sqp::ColorValues _colors_given;
+    sqp::BackgroundSort _sort { [this](const sqp::SampleBatch& batch) { draw_sorted_samples(batch); } };
     QStringList _pendingLabels;
     SciQLopPlotAxis* _keyAxis = nullptr;
     SciQLopPlotAxis* _valueAxis = nullptr;
@@ -71,6 +73,21 @@ protected:
     void build_data_source(const SciQLopPyBuffer& x, const SciQLopPyBuffer& y);
     void sync_components();
 
+    //! Whether the samples on screen are the given arrays themselves, in no need of sorting.
+    bool draws_given_arrays() const
+    {
+        return !_sort.running() && _x.raw_data() == _given_x.raw_data();
+    }
+    //! Draws _given_x and _given_y: now, or once a worker has sorted them when they are many and
+    //! come in another order than increasing x. The previous samples stay on screen meanwhile.
+    void draw_given_samples();
+    void draw_samples(const sqp::SampleBatch& batch);
+    void draw_sorted_samples(const sqp::SampleBatch& batch);
+    void set_sort_pending(bool pending);
+    //! One colour value per given sample, or none.
+    virtual sqp::ColorValues sample_colors() const { return nullptr; }
+    virtual void draw_colors(const sqp::ColorValues& colors) { Q_UNUSED(colors); }
+
 public:
     explicit SciQLopMultiGraphBase(const QString& type_label, QCustomPlot* parent,
                                    SciQLopPlotAxis* key_axis, SciQLopPlotAxis* value_axis,
@@ -79,6 +96,10 @@ public:
 
     Q_SLOT void set_data(SciQLopPyBuffer x, SciQLopPyBuffer y) override;
     QList<SciQLopPyBuffer> data() const noexcept override;
+
+    //! Waits for the samples being sorted, for an image saved right after set_data.
+    void finish_sorting() { _sort.finish(); }
+    bool is_sorting() const noexcept { return _sort.running(); }
 
     std::size_t line_count() const noexcept
     {

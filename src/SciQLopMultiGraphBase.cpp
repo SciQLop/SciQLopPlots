@@ -8,7 +8,6 @@
 #include "SciQLopPlots/ThreadGuard.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <datasource/row-major-multi-datasource.h>
 #include <datasource/soa-multi-datasource.h>
 #include <vector>
@@ -54,11 +53,6 @@ void SciQLopMultiGraphBase::build_data_source(const SciQLopPyBuffer& x, const Sc
 {
     const auto* keys = static_cast<const double*>(x.raw_data());
     const int n = static_cast<int>(x.flat_size());
-
-    if (n > 0)
-        set_data_range(SciQLopPlotRange(keys[0], keys[n - 1]));
-    else
-        set_data_range(SciQLopPlotRange());
 
     // Build the data source with a dataGuard that co-owns the PyBuffers,
     // preventing use-after-free when the async pipeline thread reads while
@@ -214,41 +208,65 @@ void SciQLopMultiGraphBase::sync_components()
 
 namespace
 {
-//! The samples by increasing x, those without one (NaN) left out; none when \a x is sorted already.
-//! The data sources and collect_visible_values binary-search it.
-std::optional<std::vector<std::size_t>> drawing_order(const SciQLopPyBuffer& x)
-{
-    const std::span keys(static_cast<const double*>(x.raw_data()), x.flat_size());
-    const auto goes_back = [](double a, double b) { return !(a <= b); };
-    if (std::ranges::adjacent_find(keys, goes_back) == keys.end())
-        return std::nullopt;
-    std::vector<std::size_t> order;
-    order.reserve(keys.size());
-    for (std::size_t i = 0; i < keys.size(); ++i)
-        if (!std::isnan(keys[i]))
-            order.push_back(i);
-    std::ranges::stable_sort(order, {}, [keys](std::size_t i) { return keys[i]; });
-    return order;
+//! Sorting this many samples takes 1 or 2 ms: not worth a detour, and the caller sees them at once.
+constexpr std::size_t sorted_at_once = 20'000;
 }
 
-//! The rows of \a buffer (one per sample) in this order, stored row after row.
-SciQLopPyBuffer rows_in_order(const SciQLopPyBuffer& buffer, const std::vector<std::size_t>& order)
+void SciQLopMultiGraphBase::set_sort_pending(bool pending)
 {
-    const std::size_t rows = buffer.size(0);
-    const std::size_t columns = buffer.ndim() == 1 ? 1 : buffer.size(1);
-    const std::size_t item = buffer.item_size();
-    const bool row_major = buffer.ndim() == 1 || buffer.row_major();
-    const auto* from = static_cast<const unsigned char*>(buffer.raw_data());
-    std::vector<unsigned char> bytes(order.size() * columns * item);
-    auto* to = bytes.data();
-    for (const std::size_t row : order)
-        for (std::size_t column = 0; column < columns; ++column, to += item)
-            std::memcpy(to, from + (row_major ? row * columns + column : column * rows + row) * item,
-                        item);
-    auto shape = buffer.shape();
-    shape[0] = order.size();
-    return { std::move(bytes), buffer.format_code(), item, std::move(shape) };
+    if (auto* graph = dynamic_cast<sqp::SortPending*>(_multiGraph))
+        graph->set_sort_pending(pending);
 }
+
+void SciQLopMultiGraphBase::draw_samples(const sqp::SampleBatch& batch)
+{
+    if (!_multiGraph)
+        return;
+    _x = batch.x;
+    _y = batch.y;
+    // The data source's busy_changed slots and the components' may delete this graph.
+    const QPointer<SciQLopMultiGraphBase> self(this);
+    build_data_source(_x, _y);
+    if (self)
+        sync_components();
+    if (self && batch.colors)
+        draw_colors(batch.colors);
+}
+
+void SciQLopMultiGraphBase::draw_sorted_samples(const sqp::SampleBatch& batch)
+{
+    const QPointer<SciQLopMultiGraphBase> self(this);
+    if (batch.x.is_valid())
+        draw_samples(batch);
+    if (self && !_sort.running())
+        set_sort_pending(false);
+    if (self)
+        Q_EMIT this->replot();
+}
+
+void SciQLopMultiGraphBase::draw_given_samples()
+{
+    const sqp::SampleBatch given { _given_x, _given_y, sample_colors() };
+    _colors_given = given.colors;
+    const auto keys = sqp::key_order(_given_x);
+    set_data_range(keys.count > 0 ? SciQLopPlotRange(keys.first, keys.last) : SciQLopPlotRange());
+    if (keys.increasing || keys.count <= sorted_at_once)
+    {
+        _sort.cancel();
+        const QPointer<SciQLopMultiGraphBase> self(this);
+        set_sort_pending(false);
+        if (self)
+            draw_samples(keys.increasing ? given : sqp::by_increasing_x(given));
+        return;
+    }
+    const std::size_t columns = _given_y.ndim() == 1 ? 1 : _given_y.size(1);
+    const QPointer<SciQLopMultiGraphBase> self(this);
+    if (line_count() != columns)
+        draw_samples(sqp::without_values(keys, columns));
+    if (!self)
+        return;
+    _sort.submit(given);
+    set_sort_pending(true);
 }
 
 void SciQLopMultiGraphBase::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
@@ -271,22 +289,16 @@ void SciQLopMultiGraphBase::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
 
     _given_x = x;
     _given_y = y;
-    _order = drawing_order(x);
-    _x = _order ? rows_in_order(x, *_order) : x;
-    _y = _order ? rows_in_order(y, *_order) : y;
 
     // Every step below may reach a slot that deletes this graph.
     const QPointer<SciQLopMultiGraphBase> self(this);
-    build_data_source(_x, _y);
-    if (!self)
-        return;
-    sync_components();
+    draw_given_samples();
     if (!self)
         return;
     Q_EMIT this->replot();
     if (!self)
         return;
-    check_first_data(static_cast<int>(_x.flat_size()));
+    check_first_data(data_range().is_null() ? 0 : _given_x.flat_size());
     if (!self)
         return;
     Q_EMIT data_changed(x, y);
@@ -316,7 +328,7 @@ void SciQLopMultiGraphBase::collect_visible_values(const SciQLopPlotRange& visib
     const std::size_t k = (_y.ndim() == 1) ? 1 : _y.shape()[1];
     const bool row_major = (_y.ndim() == 1) || _y.row_major();
 
-    // _x is sorted (drawing_order):
+    // _x is sorted (draw_given_samples):
     // bound the scan to the visible window and reserve only what it can hold —
     // a full-dataset reserve allocated hundreds of MB when zoomed far in.
     const std::size_t i0 = std::lower_bound(xs, xs + n, x_lo) - xs;

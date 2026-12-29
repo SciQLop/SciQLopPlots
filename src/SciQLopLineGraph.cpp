@@ -59,12 +59,7 @@ void SciQLopLineGraph::set_data(SciQLopPyBuffer x, SciQLopPyBuffer y)
         _color_values.reset();
         _color_buffer = {};
         notify_color_scale();
-        return;
     }
-    // Staging a new source drops the values parked for the previous staged one:
-    // hand the kept values over again (same buffer, no copy).
-    if (_multiGraph)
-        _multiGraph->setColorValues(drawn_color_values());
 }
 
 void SciQLopLineGraph::_set_visible(bool visible)
@@ -101,27 +96,37 @@ void SciQLopLineGraph::apply_color_values(const SciQLopPyBuffer& values)
     push_color_values();
 }
 
-std::shared_ptr<const std::vector<double>> SciQLopLineGraph::drawn_color_values() const
+sqp::ColorValues SciQLopLineGraph::sample_colors() const
 {
-    if (!_color_values || !_order || _color_values->size() != _given_x.flat_size())
-        return _color_values;
-    std::vector<double> values;
-    values.reserve(_order->size());
-    for (const std::size_t i : *_order)
-        values.push_back((*_color_values)[i]);
-    return std::make_shared<const std::vector<double>>(std::move(values));
+    return _color_values && _color_values->size() == _given_x.flat_size() ? _color_values : nullptr;
+}
+
+void SciQLopLineGraph::draw_colors(const sqp::ColorValues& colors)
+{
+    // The colouring may have been turned off while the samples were being sorted.
+    if (_multiGraph && _color_values)
+        _multiGraph->setColorValues(colors);
 }
 
 void SciQLopLineGraph::push_color_values()
 {
-    if (_multiGraph)
+    // push_color_mapping's and the data's slots may delete this graph.
+    const QPointer self(this);
+    if (!_color_values)
     {
-        if (_color_values)
-            _multiGraph->setColorValues(drawn_color_values());
-        else
+        _colors_given = nullptr;
+        if (_multiGraph)
             _multiGraph->clearColorValues();
     }
-    push_color_mapping();
+    else if (_colors_given != _color_values)
+    {
+        if (draws_given_arrays())
+            draw_colors(_colors_given = _color_values);
+        else
+            draw_given_samples();
+    }
+    if (self)
+        push_color_mapping();
 }
 
 void SciQLopLineGraph::set_color_data(SciQLopPyBuffer values, ::ColorGradient gradient)
