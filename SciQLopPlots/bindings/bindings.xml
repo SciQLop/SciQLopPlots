@@ -48,7 +48,7 @@
     <rejection class="*" field-name="m_uuid"/>
     <rejection class="*" field-name="m_warned_dropped_colour"/>
     <!-- Plumbing that is public in C++ for the library's own callers. -->
-    <rejection class="SciQLopMultiGraphBase" function-name="^(clear_graphs|build_data_source|sync_components|create_graphs)$"/>
+    <rejection class="SciQLopMultiGraphBase" function-name="^(clear_graphs|build_data_source|sync_components|create_graphs|finish_sorting|is_sorting|draw_.*|draws_given_arrays|set_sort_pending|sample_colors)$"/>
     <rejection class="SciQLopCurve" function-name="create_graphs"/>
     <rejection class="SciQLopPlottableInterface" function-name="^(check_first_data|data_off_view)$"/>
     <rejection class="SciQLopNDProjectionCurves" function-name="^(check_batch_size|check_pane_count|is_pane_curve)$"/>

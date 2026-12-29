@@ -827,8 +827,13 @@ void SciQLopPlot::_fit_on(Sender* sender, Signal signal, Wanted wanted, bool fir
 SciQLopPlot::CallerRanges SciQLopPlot::_caller_ranges() const
 {
     Q_ASSERT(QThread::currentThread() == thread()); // the axes belong to the GUI thread
+    return _ranges_of(_caller_axes());
+}
+
+SciQLopPlot::CallerRanges SciQLopPlot::_ranges_of(const QList<SciQLopPlotAxisInterface*>& axes)
+{
     CallerRanges ranges;
-    for (auto* axis : _caller_axes())
+    for (auto* axis : axes)
         ranges.append({ axis, axis->range() });
     return ranges;
 }
@@ -904,11 +909,57 @@ void SciQLopPlot::_fit_once_data_shown(PendingFit fit)
                         if (data_pending())
                             return;
                         QObject::disconnect(*conn);
-                        // The first one fits; the others were announced before it, so it
-                        // serves them, and each graph's first fit is settled on its own.
-                        for (const auto& waiting : std::exchange(m_fits_waiting_for_data, {}))
-                            _fit(waiting);
+                        _run_waiting_fits();
                     });
+}
+
+void SciQLopPlot::_run_waiting_fits()
+{
+    // The first one fits; the others were announced before it, so it serves them, and each
+    // graph's first fit is settled on its own.
+    for (const auto& waiting : std::exchange(m_fits_waiting_for_data, {}))
+        _fit(waiting);
+}
+
+SciQLopPlot::Undimmed SciQLopPlot::_ready_for_export()
+{
+    Undimmed undimmed;
+    bool sorted = false;
+    for (const auto& plottable : m_impl->sqp_plottables())
+    {
+        auto* graph = qobject_cast<SciQLopMultiGraphBase*>(plottable);
+        const bool sorting = graph && graph->is_sorting();
+        if (sorting)
+            graph->finish_sorting();
+        sorted |= sorting;
+        // A graph that has its data stays dimmed on screen a little longer.
+        if (sorting || !plottable->busy())
+            undimmed.show(qcp_plottables_of(plottable));
+    }
+    if (sorted)
+        _run_waiting_fits();
+    return undimmed;
+}
+
+void SciQLopPlot::Undimmed::show(const QList<QCPAbstractPlottable*>& plottables)
+{
+    for (auto* plottable : plottables)
+    {
+        plottable->setBusyFadeAlpha(1.);
+        plottable->setBusyIndicatorSymbol({});
+        m_plottables.append(plottable);
+    }
+}
+
+SciQLopPlot::Undimmed::~Undimmed()
+{
+    for (const auto& plottable : m_plottables)
+    {
+        if (!plottable)
+            continue;
+        plottable->resetBusyFadeAlpha();
+        plottable->resetBusyIndicatorSymbol();
+    }
 }
 
 void SciQLopPlot::_apply_component_style(SciQLopGraphInterface* plottable,
@@ -1488,7 +1539,15 @@ SciQLopGraphInterface* SciQLopPlot::plot_impl(const SciQLopPyBuffer& x, const Sc
         // connected it. Rescale now rather than queued, so a range the caller
         // sets right after plot() wins.
         if (m_fit_first_data)
+        {
             rescale_axes();
+            // Samples still being sorted have their x range only. Here every axis the caller
+            // sets meanwhile is left alone, as after a plot() that fits at once.
+            if (std::ranges::any_of(plottable->qcp_plottables(),
+                                    [](const auto* p) { return p->hasPendingData(); }))
+                _fit_once_data_shown(
+                    { _ranges_of(axes_to_rescale()), _fit_count(), plottable, m_rearm.rearms });
+        }
     }
     return plottable;
 }
@@ -1745,29 +1804,34 @@ QList<SciQLopPlottableInterface*> SciQLopPlot::plottables() const noexcept
 
 bool SciQLopPlot::save_pdf(const QString& filename, int width, int height)
 {
+    const auto undimmed = _ready_for_export();
     return save_or_throw(filename, [&] { return m_impl->savePdf(filename, width, height); });
 }
 
 bool SciQLopPlot::save_svg(const QString& filename, int width, int height)
 {
+    const auto undimmed = _ready_for_export();
     return save_or_throw(filename, [&] { return save_widget_svg(this, filename, width, height); });
 }
 
 bool SciQLopPlot::save_png(const QString& filename, int width, int height,
                            double scale, int quality)
 {
+    const auto undimmed = _ready_for_export();
     return save_or_throw(filename, [&] { return m_impl->savePng(filename, width, height, scale, quality); });
 }
 
 bool SciQLopPlot::save_jpg(const QString& filename, int width, int height,
                            double scale, int quality)
 {
+    const auto undimmed = _ready_for_export();
     return save_or_throw(filename, [&] { return m_impl->saveJpg(filename, width, height, scale, quality); });
 }
 
 bool SciQLopPlot::save_bmp(const QString& filename, int width, int height,
                            double scale)
 {
+    const auto undimmed = _ready_for_export();
     return save_or_throw(filename, [&] { return m_impl->saveBmp(filename, width, height, scale); });
 }
 
@@ -1831,6 +1895,7 @@ void SciQLopPlot::export_paint(QPainter* painter, const QRect& target,
     auto* qcp = qcp_plot();
     if (!qcp || target.isEmpty())
         return;
+    const auto undimmed = _ready_for_export();
 
     painter->save();
     painter->translate(target.topLeft());

@@ -33,7 +33,7 @@ class SciQLopWaterfallGraph : public SciQLopMultiGraphBase
 protected:
     QCPMultiGraph* create_multi_graph(QCPAxis* keyAxis, QCPAxis* valueAxis) override
     {
-        return new QCPWaterfallGraph(keyAxis, valueAxis);
+        return new sqp::WithSortPending<QCPWaterfallGraph>(keyAxis, valueAxis);
     }
 
 public:
