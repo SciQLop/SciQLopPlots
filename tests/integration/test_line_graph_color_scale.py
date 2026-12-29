@@ -250,11 +250,13 @@ def _drawn_with_fixed_axes(plot, tmp_path, name="first"):
 
 def _wait_for_the_half_height_data(qtbot, plot, tmp_path, first_top):
     """A refresh of a drawn graph is staged, then swapped in by a debounced commit.
-    The refreshed data is half as high: once its top is on screen, the swap has landed."""
-    qtbot.waitUntil(
-        lambda: (process_events(),
-                 _ink_top(_image(plot, tmp_path, "swap", rescale=False)) > first_top + 20)[1],
-        timeout=5000)
+    The refreshed data is half as high: once its top is on screen, the swap has landed.
+    A busy graph is dimmed, too pale to count as ink: no ink at all says nothing yet."""
+    def landed():
+        process_events()
+        image = _image(plot, tmp_path, "swap", rescale=False)
+        return first_top + 20 < _ink_top(image) < image.height()
+    qtbot.waitUntil(landed, timeout=5000)
 
 
 class TestRefreshKeepsTheColours:
