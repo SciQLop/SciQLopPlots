@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://github.com/SciQLop/NeoQCP.git
-revision = e9daa0cf16a1383e0d4973d0420ba7fdfaebe501
+revision = 29af1830412bd894e176971f4a6214a3c11a2de6
 depth = 1
 
 [provide]
